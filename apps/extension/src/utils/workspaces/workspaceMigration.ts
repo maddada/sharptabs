@@ -150,8 +150,53 @@ function getFingerprintSimilarity(
     };
 }
 
+/**
+ * Remove saved tab IDs from workspace assignments. Returns true if anything changed.
+ *
+ * Chrome hands out tab IDs again from a low number after every browser restart, so a tab ID saved in the
+ * previous session can belong to a completely different tab now. Matching on it made tabs from one
+ * workspace (and their pinned tabs) show up in another. Without the ID, the tab is matched by URL and
+ * gets its new ID stored again the next time it updates.
+ */
+export function stripTabIdsFromAssignments(assignments: WorkspaceAssignments | undefined): boolean {
+    if (!assignments) return false;
+    let changed = false;
+    for (const ws of Object.values(assignments)) {
+        for (const tab of ws?.tabs || []) {
+            if (tab.tabId != null) {
+                delete tab.tabId;
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
+
+/**
+ * On browser startup every saved tab ID belongs to the previous session, so drop them all before anything
+ * matches tabs against them.
+ */
+async function clearTabIdsFromPreviousSession(): Promise<void> {
+    try {
+        const storage = await chrome.storage.local.get("workspaceAssignments");
+        const workspaceAssignments: WindowWorkspaceAssignments = storage.workspaceAssignments || {};
+        let changed = false;
+        for (const assignments of Object.values(workspaceAssignments)) {
+            if (stripTabIdsFromAssignments(assignments)) changed = true;
+        }
+        if (changed) {
+            await chrome.storage.local.set({ workspaceAssignments });
+            console.log("[Workspace Migration] Cleared tab IDs saved in the previous browser session");
+        }
+    } catch (error) {
+        console.error("[Workspace Migration] Error clearing tab IDs from previous session:", error);
+    }
+}
+
 function mergeWorkspaceAssignments(source: WorkspaceAssignments, existing: WorkspaceAssignments | undefined): WorkspaceAssignments {
     const merged: WorkspaceAssignments = JSON.parse(JSON.stringify(source));
+    // The source belongs to a window that no longer exists, so its tab IDs are stale.
+    stripTabIdsFromAssignments(merged);
     if (!existing) return merged;
 
     for (const [workspaceId, ws] of Object.entries(existing)) {
@@ -368,6 +413,8 @@ export async function migrateWorkspaceAssignmentsOnStartup(isRetry: boolean = fa
     const startTime = Date.now();
 
     try {
+        await clearTabIdsFromPreviousSession();
+
         const maxWaitMs = 10000;
         const pollIntervalMs = 1000;
         const requireAllWindowsUntilMs = 4000;
