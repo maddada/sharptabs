@@ -119,6 +119,14 @@ export const TabsSettingsSection = ({
             updateSetting={updateSetting}
         />
         <SettingsToggle
+            label="Scroll wheel switches tabs"
+            description="Scrolling over the tab list flips to the previous or next tab instead of scrolling the list. Hold Alt (Option on Mac) to scroll the list normally"
+            settingKey="scrollWheelSwitchesTabs"
+            checked={settings.scrollWheelSwitchesTabs}
+            defaultValue={defaultSettings.scrollWheelSwitchesTabs}
+            updateSetting={updateSetting}
+        />
+        <SettingsToggle
             label="Show tab notification indicators on the favicon"
             description="Display notification badges and indicators on tab favicons"
             settingKey="showFaviconNotifications"

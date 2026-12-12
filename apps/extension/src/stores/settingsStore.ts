@@ -83,6 +83,7 @@ export const defaultSettings: Settings = {
     showTitleInTooltips: true,
     showUrlInTooltips: false,
     middleClickOpensNewTab: true,
+    scrollWheelSwitchesTabs: false,
     fadeSuspendedTabText: true,
 
     // hidden for now because (buggy in manifest/service worker)

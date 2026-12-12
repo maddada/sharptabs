@@ -56,6 +56,7 @@ import { handleDragEnd } from "./helpers/dragAndDrop/handleDragEnd";
 import { parseOtherWindowDndId } from "./helpers/dragAndDrop/otherWindowDnd";
 import { useArrowKeyNavigation } from "./hooks/useArrowKeyNavigation";
 import { useFilterOtherWindows } from "./hooks/useFilterOtherWindows";
+import { useScrollWheelTabSwitching } from "./hooks/useScrollWheelTabSwitching";
 import { useKeepChromeGroupsCollapsed } from "./hooks/useKeepChromeGroupsCollapsed";
 import { useNavigationShortcuts } from "./hooks/useNavigationShortcuts";
 import { useResetPremiumFeatures } from "./hooks/useResetPremiumFeatures";
@@ -654,6 +655,18 @@ export function TabsManager({
     }
 
     const hasPinned = itemsToRender.some((item) => item.type === ItemType.PINNED);
+
+    // Scroll wheel flips through the tabs shown in the list (respects the active workspace)
+    const orderedTabIdsForWheel = useMemo(
+        () =>
+            itemsToRender.flatMap((item) => {
+                if (item.type === ItemType.GROUP) return (item.data as TabGroup).tabs.map((tab) => tab.id);
+                if (item.type === ItemType.PINNED || item.type === ItemType.REGULAR) return [(item.data as Tab).id];
+                return [];
+            }),
+        [itemsToRender]
+    );
+    useScrollWheelTabSwitching(orderedTabIdsForWheel);
     const draggedItem = getDraggedItemData(activeDndId, pinnedTabs, regularTabs, tabGroups, otherWindowsData);
 
     // Show background image after a short delay to avoid conflict between newTab & normal background images

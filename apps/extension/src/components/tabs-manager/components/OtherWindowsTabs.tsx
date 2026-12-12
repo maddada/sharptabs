@@ -30,7 +30,7 @@ export function OtherWindowsTabs() {
     if (!otherWindowsData || otherWindowsData.length === 0) return null;
 
     return (
-        <div className="mt-4 pb-2">
+        <div className="mt-4 pb-2" data-other-windows>
             <Separator className="my-4" />
             <div className="mb-3 select-none px-2 text-[11px] font-semibold uppercase text-muted-foreground">Other Windows</div>
             {otherWindowsData.map((windowData) => (

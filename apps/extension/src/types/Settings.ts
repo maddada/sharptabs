@@ -13,6 +13,7 @@ export type Settings = {
     showTitleInTooltips: boolean;
     showUrlInTooltips: boolean;
     middleClickOpensNewTab: boolean;
+    scrollWheelSwitchesTabs: boolean;
     fadeSuspendedTabText: boolean;
     openPreference: "popup" | "sidepanel";
     outlineGroups: boolean;

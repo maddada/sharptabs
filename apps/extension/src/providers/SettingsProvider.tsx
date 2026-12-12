@@ -345,6 +345,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
             if (changes.showTitleInTooltips) updates.showTitleInTooltips = changes.showTitleInTooltips.newValue;
             if (changes.showUrlInTooltips) updates.showUrlInTooltips = changes.showUrlInTooltips.newValue;
             if (changes.middleClickOpensNewTab) updates.middleClickOpensNewTab = changes.middleClickOpensNewTab.newValue;
+            if (changes.scrollWheelSwitchesTabs) updates.scrollWheelSwitchesTabs = changes.scrollWheelSwitchesTabs.newValue;
             if (changes.fadeSuspendedTabText) updates.fadeSuspendedTabText = changes.fadeSuspendedTabText.newValue;
             if (changes.outlineGroups) updates.outlineGroups = changes.outlineGroups.newValue;
             if (changes.showDiscardedIconGroup) updates.showDiscardedIconGroup = changes.showDiscardedIconGroup.newValue;
