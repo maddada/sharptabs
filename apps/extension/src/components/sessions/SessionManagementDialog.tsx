@@ -53,10 +53,10 @@ export function SessionManagementDialog({
         <>
             <Dialog modal={true} open={isRestoreDialogOpen} onOpenChange={handleOpenChange}>
                 <DialogContent
+                    hideCloseButton
                     aria-describedby={undefined}
                     className="max-w-[calc(100vw-2rem)] rounded-lg px-4 sm:w-[400px] sm:max-w-[calc(100vw-2rem)] sm:px-6"
                 >
-                    <style>{`button:has(> svg.lucide-x) { display: none; }`}</style>
                     <DialogHeader>
                         <DialogTitle>Manage Saved Sessions</DialogTitle>
                         <DialogDescription>
@@ -85,7 +85,7 @@ export function SessionManagementDialog({
                                                     <span>Pinned: {session.pinnedTabs.length}</span>
                                                     <span>Groups: {session.tabGroups.length}</span>
                                                     <span>
-                                                        Tabs:
+                                                        Tabs:{" "}
                                                         {session.regularTabs.length +
                                                             (session.tabGroups.reduce((acc, group) => acc + group.tabs.length, 0) || 0)}
                                                     </span>

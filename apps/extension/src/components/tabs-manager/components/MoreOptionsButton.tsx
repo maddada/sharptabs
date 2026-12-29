@@ -5,14 +5,17 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useAuthStore } from "@/stores/authStore";
 import { usePremiumStatus } from "@/stores/premiumStore";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { useTabsStore } from "@/stores/tabsStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { cn } from "@/utils/cn";
 import { discardTabsNativelySafely } from "@/utils/tabs/discardTabsNativelySafely";
-import { isNewTab } from "@/utils/tabs/isNewTab";
-import { findWorkspaceContainingTabById } from "@/utils/workspaces/workspaceFilter";
+import { filterSuspendableTabs } from "@/utils/tabs/filterSuspendableTabs";
+import { findWorkspaceContainingTabById, isTabInWorkspace } from "@/utils/workspaces/workspaceFilter";
 import { Separator } from "@radix-ui/react-separator";
 import {
     BrushCleaning,
+    ChevronsDownUp,
+    ChevronsUpDown,
     Ellipsis,
     FolderOpen,
     History,
@@ -37,6 +40,7 @@ import { handleUngroupAllTabs } from "../helpers/handleUngroupAllTabs";
 import { mergeAllWindows } from "../helpers/mergeAllWindows";
 
 import { getOpacityClass } from "@/utils/getOpacityClass";
+import { getUnavailableAiMessage, resolveAiProvider } from "@/utils/ai/resolveAiProvider";
 import { expandAndScrollToActiveTab } from "@/utils/tabs/expandAndScrollToActiveTab";
 import { handleSaveSession as handleSaveSessionUtil } from "../../sessions/sessionHandlers";
 import { useTabManagerStore } from "@/stores/tabManagerStore";
@@ -98,8 +102,17 @@ export function MoreOptionsButton() {
     const normalizedGeminiApiKey = geminiApiKey?.trim();
     const hasOwnApiKey = Boolean(normalizedGeminiApiKey);
 
-    // Workspace logic for scroll to current tab
-    const { workspaces, actions: workspaceActions } = useWorkspaceStore();
+    // Workspace logic for scroll to current tab and workspace-scoped suspend
+    const { workspaces, activeWorkspaceId, actions: workspaceActions } = useWorkspaceStore();
+    const activeTabId = useTabsStore((s) => s.activeTabId);
+    const tabGroups = useTabsStore((s) => s.tabGroups);
+    const collapsedGroups = useTabsStore((s) => s.collapsedGroups);
+    const { setCollapsedGroups } = useTabsStore((s) => s.actions);
+    const { setSkipAnimation } = useTabManagerStore((s) => s.actions);
+
+    const activeTabGroupId = tabGroups.find((group) => group.tabs.some((tab) => tab.id === activeTabId))?.id;
+    const collapsibleGroupIds = tabGroups.map((group) => group.id).filter((id) => id !== activeTabGroupId);
+    const areAllGroupsCollapsed = collapsibleGroupIds.length > 0 && collapsibleGroupIds.every((id) => collapsedGroups.has(id));
 
     useEffect(() => {
         if (!inPopup || !isPopoverOpen) return;
@@ -175,27 +188,71 @@ export function MoreOptionsButton() {
     };
 
     const handleDiscardAllTabsInWindow = async () => {
+        setIsPopoverOpen(false);
         try {
             console.log("[Suspend] handleDiscardAllTabsInWindow called");
 
             const tabs = await chrome.tabs.query({ currentWindow: true });
-            const tabsToSuspend = tabs.filter(
-                (tab) =>
-                    !tab.url?.startsWith("chrome://") &&
-                    !tab.url?.startsWith("chrome-extension://") &&
-                    !tab.url?.startsWith("edge://") &&
-                    !isNewTab(tab) &&
-                    !tab.active
-            );
+            let candidateTabs = tabs;
+
+            // When workspaces are enabled, only suspend tabs in the active workspace
+            if (settings.enableWorkspaces && activeWorkspaceId) {
+                const currentWindow = await chrome.windows.getCurrent();
+                const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
+                if (currentWindow.id && activeWorkspace) {
+                    const storage = await chrome.storage.local.get("workspaceAssignments");
+                    const windowAssignments = storage.workspaceAssignments?.[currentWindow.id] || {};
+                    const customWorkspaces = workspaces.filter((w) => !w.isDefault);
+
+                    candidateTabs = tabs.filter((tab) => {
+                        if (tab.pinned && settings.sharePinnedTabsBetweenWorkspaces) return true;
+                        const asTab = { id: tab.id ?? -1, url: tab.url || "" } as any;
+                        if (activeWorkspace.isDefault) {
+                            return !customWorkspaces.some((w) => isTabInWorkspace(asTab, w.id, windowAssignments));
+                        }
+                        return isTabInWorkspace(asTab, activeWorkspace.id, windowAssignments);
+                    });
+                }
+            }
+
+            const tabsToSuspend = filterSuspendableTabs(candidateTabs, {
+                autoSuspendPinnedTabs: settings.autoSuspendPinnedTabs,
+                enableSuspendingGroupedTabs: settings.enableSuspendingGroupedTabs,
+                autoSuspendExcludedDomains: settings.autoSuspendExcludedDomains,
+            });
 
             console.log(`[Suspend] Found ${tabsToSuspend.length} tab(s) to suspend`);
+
+            if (tabsToSuspend.length === 0) {
+                toast.info("No eligible tabs to suspend.", { position: "top-center" });
+                return;
+            }
 
             const tabIdsToDiscard = tabsToSuspend.map((t) => t.id).filter((id): id is number => typeof id === "number");
             const windowId = tabs[0]?.windowId;
             await discardTabsNativelySafely(tabIdsToDiscard, { windowId });
+            toast.success(`Suspended ${tabIdsToDiscard.length} tab${tabIdsToDiscard.length === 1 ? "" : "s"}.`, {
+                position: "top-center",
+            });
         } catch (error) {
             console.log("Error discarding tabs:", error);
+            toast.error("Could not suspend tabs.", { position: "top-center" });
         }
+    };
+
+    const handleToggleCollapseExpandAll = () => {
+        setIsPopoverOpen(false);
+        if (collapsibleGroupIds.length === 0) return;
+        setSkipAnimation(true);
+        if (areAllGroupsCollapsed) {
+            setCollapsedGroups(new Set());
+        } else {
+            setCollapsedGroups(new Set(collapsibleGroupIds));
+        }
+    };
+
+    const openAiSettings = () => {
+        chrome.tabs.create({ url: chrome.runtime.getURL("settings.html#ai-features") });
     };
 
     const handleRestoreSessionClick = () => {
@@ -224,20 +281,34 @@ export function MoreOptionsButton() {
 
     const handleAutoOrganizeClick = async () => {
         setIsPopoverOpen(false);
-        if (!isPremium && !hasOwnApiKey) {
-            toast.error("AI Auto Group requires your own Gemini API key or the optional AI subscription. Set your key in Settings > AI Features.", {
+        const provider = await resolveAiProvider({
+            isPremium,
+            userEmail: user?.email,
+            geminiApiKey: normalizedGeminiApiKey,
+            useChromeBuiltInAi: settings.useChromeBuiltInAi,
+        });
+        if (provider.kind === "none") {
+            toast.error(getUnavailableAiMessage("AI Auto Group", provider), {
                 position: "top-center",
+                action: { label: "Open Settings", onClick: openAiSettings },
             });
             return;
         }
         handleAutoOrganize(isPremium, user?.email, normalizedGeminiApiKey);
     };
 
-    const handlePromptToOrganizeClick = () => {
+    const handlePromptToOrganizeClick = async () => {
         setIsPopoverOpen(false);
-        if (!isPremium && !hasOwnApiKey) {
-            toast.error("Prompt to organize requires your own Gemini API key or the optional AI subscription. Set your key in Settings > AI Features.", {
+        const provider = await resolveAiProvider({
+            isPremium,
+            userEmail: user?.email,
+            geminiApiKey: normalizedGeminiApiKey,
+            useChromeBuiltInAi: settings.useChromeBuiltInAi,
+        });
+        if (provider.kind === "none") {
+            toast.error(getUnavailableAiMessage("Prompt to organize", provider), {
                 position: "top-center",
+                action: { label: "Open Settings", onClick: openAiSettings },
             });
             return;
         }
@@ -250,9 +321,16 @@ export function MoreOptionsButton() {
 
     const handleDeleteUselessTabsClick = async () => {
         setIsPopoverOpen(false);
-        if (!isPremium && !hasOwnApiKey) {
-            toast.error("AI Auto Clean requires your own Gemini API key or the optional AI subscription. Set your key in Settings > AI Features.", {
+        const provider = await resolveAiProvider({
+            isPremium,
+            userEmail: user?.email,
+            geminiApiKey: normalizedGeminiApiKey,
+            useChromeBuiltInAi: settings.useChromeBuiltInAi,
+        });
+        if (provider.kind === "none") {
+            toast.error(getUnavailableAiMessage("AI Auto Clean", provider), {
                 position: "top-center",
+                action: { label: "Open Settings", onClick: openAiSettings },
             });
             return;
         }
@@ -409,6 +487,24 @@ export function MoreOptionsButton() {
                                                 <BrushCleaning className="mr-2 h-4 w-4" />
                                             )}
                                             AI Auto Clean
+                                        </Button>
+                                    );
+
+                                case "collapseExpandAll":
+                                    return (
+                                        <Button
+                                            key={item.id}
+                                            variant="ghost"
+                                            className="h-8 w-full justify-start px-2 text-base font-normal hover:bg-gray-300 dark:hover:bg-gray-600"
+                                            disabled={collapsibleGroupIds.length === 0}
+                                            onClick={handleToggleCollapseExpandAll}
+                                        >
+                                            {areAllGroupsCollapsed ? (
+                                                <ChevronsUpDown className="mr-2 h-4 w-4" />
+                                            ) : (
+                                                <ChevronsDownUp className="mr-2 h-4 w-4" />
+                                            )}
+                                            {areAllGroupsCollapsed ? "Expand All" : "Collapse All"}
                                         </Button>
                                     );
 

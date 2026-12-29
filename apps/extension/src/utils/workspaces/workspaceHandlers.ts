@@ -162,7 +162,7 @@ export async function addTabToWorkspace(
             if (wsId !== workspaceId && workspaceAssignments[windowId][wsId].tabs) {
                 workspaceAssignments[windowId][wsId].tabs = workspaceAssignments[windowId][wsId].tabs.filter((t: { url: string; tabId?: number }) => {
                     if (t.tabId != null && t.tabId === tabId) return false;
-                    if (skipUrlDeduplication) return true;
+                    if (skipUrlDeduplication || t.tabId != null) return true;
                     return !urlsMatch(t.url, tabOriginalUrl);
                 });
             }
@@ -175,7 +175,7 @@ export async function addTabToWorkspace(
         const targetWorkspace = workspaceAssignments[windowId][workspaceId];
         const existingTabIndex = targetWorkspace.tabs.findIndex(
             (t: { url: string; tabId?: number }) =>
-                (t.tabId != null && t.tabId === tabId) || (!skipUrlDeduplication && urlsMatch(t.url, tabOriginalUrl))
+                (t.tabId != null && t.tabId === tabId) || (!skipUrlDeduplication && t.tabId == null && urlsMatch(t.url, tabOriginalUrl))
         );
 
         if (existingTabIndex !== -1) {
@@ -366,7 +366,7 @@ export async function removeGroupFromAllWorkspaces(groupId: number, windowId: nu
             }
         }
 
-        // Remove all tabs in the group from all workspaces using URL matching
+        // Remove all tabs in the group from all workspaces (preferring tabId so duplicate URLs in other workspaces stay intact)
         for (const tab of tabs) {
             if (!tab.url) continue;
 
@@ -375,7 +375,10 @@ export async function removeGroupFromAllWorkspaces(groupId: number, windowId: nu
             for (const wsId in workspaceAssignments[windowId]) {
                 if (workspaceAssignments[windowId][wsId].tabs) {
                     workspaceAssignments[windowId][wsId].tabs = workspaceAssignments[windowId][wsId].tabs.filter(
-                        (t: { url: string }) => !urlsMatch(t.url, tabOriginalUrl)
+                        (t: { url: string; tabId?: number }) => {
+                            if (t.tabId != null && tab.id != null && t.tabId === tab.id) return false;
+                            return t.tabId != null ? true : !urlsMatch(t.url, tabOriginalUrl);
+                        }
                     );
                 }
             }

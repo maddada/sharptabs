@@ -133,6 +133,7 @@ export function WorkspacePickerDialog({ open, onOpenChange, tabs = [], group }: 
             }}
         >
             <DialogContent
+                hideCloseButton
                 aria-describedby={undefined}
                 className="max-w-[calc(100vw-2rem)] rounded-lg px-4 sm:w-[400px] sm:max-w-[calc(100vw-2rem)] sm:px-6"
                 onKeyDown={(e) => {
@@ -145,7 +146,6 @@ export function WorkspacePickerDialog({ open, onOpenChange, tabs = [], group }: 
                     onOpenChange(false);
                 }}
             >
-                <style>{`button:has(> svg.lucide-x) { display: none; }`}</style>
                 <DialogHeader>
                     <DialogTitle>Select Workspace</DialogTitle>
                 </DialogHeader>

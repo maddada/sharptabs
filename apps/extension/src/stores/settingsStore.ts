@@ -116,6 +116,7 @@ export const defaultSettings: Settings = {
     aiAutoGroupNaming: true,
     aiAutoCleaner: true,
     geminiApiKey: "",
+    useChromeBuiltInAi: true,
 
     autoOrganizePrompt: "",
     autoSuspendEnabled: false,

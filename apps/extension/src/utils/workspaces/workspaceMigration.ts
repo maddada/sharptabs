@@ -9,7 +9,7 @@
 
 import { WindowWorkspaceAssignments, WorkspaceAssignments } from "@/types/Workspace";
 import { extractOriginalUrl, urlsMatch } from "./workspaceMatcher";
-import { setMigrationInProgress } from "./workspaceSync";
+import { debouncedSyncWorkspaces, setMigrationInProgress } from "./workspaceSync";
 import { isNewTab } from "../tabs/isNewTab";
 
 interface WindowFingerprint {
@@ -170,6 +170,84 @@ export function stripTabIdsFromAssignments(assignments: WorkspaceAssignments | u
         }
     }
     return changed;
+}
+
+/**
+ * Remove only stale saved tab IDs when the extension updates or reloads in a running browser.
+ * A saved tabId is stale if no open tab has that ID, the tab is in a different window, or the
+ * open tab's URL no longer matches the saved entry (indicating Chrome reused the ID from a prior session).
+ */
+export function stripStaleTabIdsAgainstOpenTabs(
+    allWindowAssignments: WindowWorkspaceAssignments,
+    openTabs: Array<Pick<chrome.tabs.Tab, "id" | "windowId" | "url">>
+): boolean {
+    const openTabById = new Map<number, Pick<chrome.tabs.Tab, "id" | "windowId" | "url">>();
+    for (const tab of openTabs) {
+        if (tab.id != null) {
+            openTabById.set(tab.id, tab);
+        }
+    }
+
+    let changed = false;
+    for (const [windowIdStr, windowAssignments] of Object.entries(allWindowAssignments)) {
+        const expectedWindowId = Number(windowIdStr);
+        if (!windowAssignments) continue;
+
+        for (const ws of Object.values(windowAssignments as WorkspaceAssignments)) {
+            for (const tab of ws?.tabs || []) {
+                if (tab.tabId == null) continue;
+                const openTab = openTabById.get(tab.tabId);
+                const openUrl = openTab?.url || "";
+                const savedUrl = tab.url || "";
+                const urlMismatch =
+                    Boolean(openUrl) &&
+                    Boolean(savedUrl) &&
+                    !isPlaceholderUrl(openUrl) &&
+                    !isPlaceholderUrl(savedUrl) &&
+                    !urlsMatch(openUrl, savedUrl);
+
+                if (!openTab || openTab.windowId !== expectedWindowId || urlMismatch) {
+                    delete tab.tabId;
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    return changed;
+}
+
+/**
+ * Clean up stale workspace tab IDs and orphaned window assignments when the extension updates or reloads.
+ */
+export async function reconcileWorkspaceAssignmentsOnUpdate(): Promise<void> {
+    setMigrationInProgress(true);
+    try {
+        const [openTabs, currentWindows, storage] = await Promise.all([
+            chrome.tabs.query({}),
+            chrome.windows.getAll(),
+            chrome.storage.local.get("workspaceAssignments"),
+        ]);
+
+        const workspaceAssignments: WindowWorkspaceAssignments = storage.workspaceAssignments || {};
+        const changed = stripStaleTabIdsAgainstOpenTabs(workspaceAssignments, openTabs);
+        if (changed) {
+            await chrome.storage.local.set({ workspaceAssignments });
+            console.log("[Workspace Migration] Cleared stale tab IDs on extension update");
+        }
+
+        await performMigrationPass({ requireSufficientWindows: false });
+
+        for (const win of currentWindows) {
+            if (win.id != null) {
+                debouncedSyncWorkspaces(win.id);
+            }
+        }
+    } catch (error) {
+        console.error("[Workspace Migration] Error reconciling workspace assignments on update:", error);
+    } finally {
+        setMigrationInProgress(false);
+    }
 }
 
 /**

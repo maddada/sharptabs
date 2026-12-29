@@ -143,8 +143,7 @@ export function BackgroundImageDialog({
 
     return (
         <Dialog modal={true} open={isOpen} onOpenChange={handleOpenChange}>
-            <DialogContent aria-describedby={undefined} className={`w-[80%] max-w-[800px] ${className || ""}`}>
-                <style>{`button:has(> svg.lucide-x) { display: none; }`}</style>
+            <DialogContent hideCloseButton aria-describedby={undefined} className={`w-[80%] max-w-[800px] ${className || ""}`}>
                 <DialogHeader>
                     <VisuallyHidden>
                         <DialogTitle>Select a Background Image</DialogTitle>

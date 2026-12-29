@@ -271,7 +271,6 @@ export function BulkOpenLinksDialog() {
     return (
         <AlertDialog open={isBulkOpenLinksDialogOpen} onOpenChange={handleOpenChange}>
             <AlertDialogContent id="bulk-open-links-dialog" className="w-[calc(100vw-2rem)] max-w-[400px] overflow-hidden rounded-lg px-4">
-                <style>{`#bulk-open-links-dialog > button:has(> svg.lucide-x) { display: none; }`}</style>
                 <AlertDialogHeader>
                     <AlertDialogTitle>Bulk Open Links</AlertDialogTitle>
                 </AlertDialogHeader>

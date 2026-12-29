@@ -39,19 +39,20 @@ describe("new-user defaults", () => {
         expect(useSettingsStore.getState().settings.strictDuplicateChecking).toBe(false);
     });
 
-    it("silently resets unavailable AI features on startup and subsequent checks", () => {
+    it("preserves default AI toggles for keyless users without silently resetting storage", () => {
         renderHook(() => {
             const { settings } = useSettingsStore();
             useResetPremiumFeatures(false, false, settings);
         });
         act(() => vi.advanceTimersByTime(60_000));
         expect(useSettingsStore.getState().settings).toMatchObject({
-            aiAutoOrganizeTabs: false,
-            aiPromptToOrganize: false,
-            aiAutoGroupNaming: false,
-            aiAutoCleaner: false,
+            aiAutoOrganizeTabs: true,
+            aiPromptToOrganize: true,
+            aiAutoGroupNaming: true,
+            aiAutoCleaner: true,
             strictDuplicateChecking: true,
         });
+        expect(chrome.storage.local.set).not.toHaveBeenCalled();
         expect(toast.error).not.toHaveBeenCalled();
     });
 

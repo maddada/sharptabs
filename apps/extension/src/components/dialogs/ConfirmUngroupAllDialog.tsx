@@ -20,10 +20,10 @@ export function ConfirmUngroupAllDialog({
     return (
         <Dialog open={isUngroupDialogOpen} onOpenChange={setIsUngroupDialogOpen} aria-describedby={undefined}>
             <DialogContent
+                hideCloseButton
                 aria-describedby={undefined}
                 className="max-h-[55vh] max-w-[calc(100vw-1rem)] rounded-lg sm:w-[400px] sm:max-w-[calc(100vw-1rem)]"
             >
-                <style>{`button:has(> svg.lucide-x) { display: none; }`}</style>
                 <DialogHeader>
                     <DialogTitle>Are you absolutely sure?</DialogTitle>
                     <DialogDescription>This action cannot be undone. This will ungroup all tabs in this window.</DialogDescription>

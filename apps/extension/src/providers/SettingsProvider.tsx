@@ -162,6 +162,12 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
                 storedSettings.geminiApiKey = "";
             }
 
+            // Migration: Enable Chrome's built-in AI automatically when ready
+            if (typeof storedSettings.useChromeBuiltInAi === "undefined") {
+                chrome.storage.local.set({ useChromeBuiltInAi: true });
+                storedSettings.useChromeBuiltInAi = true;
+            }
+
             // Migration: Copy legacy background settings to BOTH light_* and dark_* for existing users
             // This ensures user's current customizations work in both modes
             if (typeof storedSettings.dark_backgroundEnabled === "undefined") {
@@ -408,7 +414,9 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
             if (changes.aiAutoOrganizeTabs) updates.aiAutoOrganizeTabs = changes.aiAutoOrganizeTabs.newValue;
             if (changes.aiPromptToOrganize) updates.aiPromptToOrganize = changes.aiPromptToOrganize.newValue;
             if (changes.aiAutoGroupNaming) updates.aiAutoGroupNaming = changes.aiAutoGroupNaming.newValue;
+            if (changes.aiAutoCleaner) updates.aiAutoCleaner = changes.aiAutoCleaner.newValue;
             if (changes.geminiApiKey) updates.geminiApiKey = changes.geminiApiKey.newValue;
+            if (changes.useChromeBuiltInAi) updates.useChromeBuiltInAi = changes.useChromeBuiltInAi.newValue;
             if (changes.autoOrganizePrompt) updates.autoOrganizePrompt = changes.autoOrganizePrompt.newValue;
             if (changes.animationSpeed) updates.animationSpeed = changes.animationSpeed.newValue;
             if (changes.autoSuspendEnabled) updates.autoSuspendEnabled = changes.autoSuspendEnabled.newValue;

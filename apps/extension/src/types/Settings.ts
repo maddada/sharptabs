@@ -99,6 +99,7 @@ export type Settings = {
     aiAutoGroupNaming: boolean;
     aiAutoCleaner: boolean;
     geminiApiKey: string;
+    useChromeBuiltInAi: boolean;
 
     autoOrganizePrompt?: string;
     autoSuspendEnabled: boolean;

@@ -64,20 +64,19 @@ export function AutoOrganizeDialog({ open, onClose, tabsById, loading }: AutoOrg
     };
 
     useEffect(() => {
-        setTimeout(() => {
-            if (open) {
-                acceptButtonRef.current?.focus();
-            }
+        if (!open) return;
+        const timer = setTimeout(() => {
+            acceptButtonRef.current?.focus({ preventScroll: true });
         }, 50);
+        return () => clearTimeout(timer);
     }, [open]);
 
     return (
         <AlertDialog open={open} onOpenChange={handleOpenChange}>
             <AlertDialogContent
                 id="auto-organize-dialog"
-                className="max-w-[calc(100vw-2rem)] rounded-lg px-4 sm:w-[400px] sm:max-w-[calc(100vw-2rem)] sm:px-6"
+                className="max-h-[calc(100%-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-lg px-4 sm:w-[400px] sm:max-w-[calc(100vw-2rem)] sm:px-6"
             >
-                <style>{`button:has(> svg.lucide-x) { display: none; }`}</style>
                 <AlertDialogHeader>
                     <AlertDialogTitle>Organize Tabs</AlertDialogTitle>
                 </AlertDialogHeader>

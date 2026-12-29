@@ -10,6 +10,7 @@ import { useTabsStore } from "@/stores/tabsStore";
 import { ItemType } from "@/types/CombinedItem";
 import { Tab } from "@/types/Tab";
 import { TabGroup } from "@/types/TabGroup";
+import { resolveThemeType } from "@/utils/applyTheme";
 import { cn } from "@/utils/cn";
 import { centerContextMenu } from "@/utils/tabs/centerContextMenu";
 import { isDiscardedTab } from "@/utils/tabs/isDiscardedTab";
@@ -103,7 +104,7 @@ export const GroupItem = ({ id, group, showDropTarget, isOverlay = false, "data-
     let groupHeaderColor = "#ffffff";
     if (settings.enableGroupTextColor) {
         groupHeaderColor = settings.groupTextColor || "#ffffff";
-    } else if (settings.themeType === "light") {
+    } else if (resolveThemeType(settings.themeType) === "light") {
         groupHeaderColor = "#333333";
     }
 

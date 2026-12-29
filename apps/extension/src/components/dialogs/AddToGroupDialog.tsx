@@ -7,6 +7,9 @@ import { usePremiumStatus } from "@/stores/premiumStore";
 import { useSelectionStore } from "@/stores/selectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { ColorEnum } from "@/types/TabGroup";
+import { getChromeBuiltInAiAvailability, nameGroupWithChromeAi } from "@/utils/ai/chromeBuiltInAi";
+import { resolveAiProvider } from "@/utils/ai/resolveAiProvider";
+import { verifyAllowedGroupColor } from "@/utils/ai/tabBatching";
 import { callGeminiDirect } from "@/utils/geminiDirectCall";
 import { getConvexProxyUrl } from "@/utils/getConvexProxyUrl";
 import { getGenerateGroupNamePrompt } from "@/utils/tabs/getGroupingPrompts";
@@ -36,38 +39,59 @@ export function AddToGroupDialog({ isOpen, onClose }: AddToGroupDialogProps) {
     const selectedTabs = useSelectionStore((s) => s.selectedTabs);
     const aiAutoGroupNaming = useSettingsStore((state) => state.settings.aiAutoGroupNaming);
     const geminiApiKey = useSettingsStore((state) => state.settings.geminiApiKey);
+    const useChromeBuiltInAi = useSettingsStore((state) => state.settings.useChromeBuiltInAi);
 
     const { isPremium } = usePremiumStatus();
     const user = useAuthStore((state) => state.user);
+    const [chromeAiReady, setChromeAiReady] = useState(false);
 
     const normalizedGeminiApiKey = geminiApiKey?.trim();
     const hasOwnApiKey = Boolean(normalizedGeminiApiKey);
-    const canUseAI = (isPremium || hasOwnApiKey) && aiAutoGroupNaming;
+    const canUseAI = (isPremium || hasOwnApiKey || (useChromeBuiltInAi && chromeAiReady)) && aiAutoGroupNaming;
 
     useEffect(() => {
-        if (!isOpen) return;
-        if (!canUseAI) {
-            // AI group naming not available
+        if (!isOpen || !aiAutoGroupNaming || isPremium || hasOwnApiKey || !useChromeBuiltInAi) {
+            // eslint-disable-next-line react-hooks/set-state-in-effect
+            setChromeAiReady(false);
             return;
         }
+        let cancelled = false;
+        getChromeBuiltInAiAvailability().then((status) => {
+            if (!cancelled) {
+                setChromeAiReady(status === "available");
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [isOpen, aiAutoGroupNaming, isPremium, hasOwnApiKey, useChromeBuiltInAi]);
 
-        if (!user?.email && !hasOwnApiKey) {
-            console.log("User email or API key not available for AI group naming");
-            return;
-        }
+    useEffect(() => {
+        if (!isOpen || !aiAutoGroupNaming) return;
+
+        let cancelled = false;
 
         async function run() {
             try {
-                const prompt = getGenerateGroupNamePrompt(selectedTabs);
+                const provider = await resolveAiProvider({
+                    isPremium,
+                    userEmail: user?.email,
+                    geminiApiKey: normalizedGeminiApiKey,
+                    useChromeBuiltInAi,
+                });
+                if (provider.kind === "none" || cancelled) {
+                    return;
+                }
+
                 let responseText: string;
 
-                const shouldUseDirectByok = hasOwnApiKey && (!isPremium || !user?.email);
-
-                if (shouldUseDirectByok && normalizedGeminiApiKey) {
-                    // BYOK: Call Gemini API directly from frontend
-                    responseText = await callGeminiDirect(normalizedGeminiApiKey, prompt, "nameGroup");
+                if (provider.kind === "chrome") {
+                    responseText = await nameGroupWithChromeAi(selectedTabs);
+                } else if (provider.kind === "byok") {
+                    const prompt = getGenerateGroupNamePrompt(selectedTabs);
+                    responseText = await callGeminiDirect(provider.apiKey, prompt, "nameGroup");
                 } else {
-                    // Premium: Use backend proxy
+                    const prompt = getGenerateGroupNamePrompt(selectedTabs);
                     const convexUrl = getConvexProxyUrl();
 
                     if (!convexUrl) {
@@ -81,7 +105,7 @@ export function AddToGroupDialog({ isOpen, onClose }: AddToGroupDialogProps) {
                             "Content-Type": "application/json",
                         },
                         body: JSON.stringify({
-                            email: user?.email,
+                            email: provider.email,
                             prompt: prompt,
                         }),
                     });
@@ -100,24 +124,29 @@ export function AddToGroupDialog({ isOpen, onClose }: AddToGroupDialogProps) {
                     }
                 }
 
+                if (cancelled) return;
                 console.log(responseText);
 
-                const [groupName, color] = responseText.split("|");
+                const [groupName, rawColor = "blue"] = responseText.split("|");
 
-                if (groupName.toLowerCase().includes("list of tabs")) {
+                if (!groupName || groupName.toLowerCase().includes("list of tabs")) {
                     return;
                 }
 
-                // setNewGroupName(groupName);
-                setNewGroupNamePlaceholder(groupName);
-                setSelectedColor(color.replaceAll(" ", "").replaceAll("\n", "").replaceAll("\r", "").replaceAll("\t", "") as ColorEnum);
+                setNewGroupNamePlaceholder(groupName.trim());
+                setSelectedColor(
+                    verifyAllowedGroupColor(rawColor.replaceAll(" ", "").replaceAll("\n", "").replaceAll("\r", "").replaceAll("\t", ""), "blue")
+                );
             } catch (error) {
                 console.log("Error generating group name:", error);
             }
         }
 
         run();
-    }, [isOpen, canUseAI, hasOwnApiKey, isPremium, normalizedGeminiApiKey, user, selectedTabs]);
+        return () => {
+            cancelled = true;
+        };
+    }, [isOpen, aiAutoGroupNaming, hasOwnApiKey, isPremium, normalizedGeminiApiKey, useChromeBuiltInAi, user, selectedTabs]);
 
     useEffect(() => {
         const loadGroups = async () => {
@@ -182,6 +211,7 @@ export function AddToGroupDialog({ isOpen, onClose }: AddToGroupDialogProps) {
         >
             <DialogContent
                 id="add-to-group-dialog"
+                hideCloseButton
                 aria-describedby={undefined}
                 className="max-w-[calc(100vw-2rem)] gap-1.5 rounded-lg px-4 sm:w-[400px] sm:max-w-[calc(100vw-2rem)] sm:px-6"
                 onInteractOutside={(e) => {
@@ -193,7 +223,6 @@ export function AddToGroupDialog({ isOpen, onClose }: AddToGroupDialogProps) {
                     }
                 }}
             >
-                <style>{`button:has(> svg.lucide-x) { display: none; }`}</style>
                 <DialogHeader>
                     <DialogTitle>Add to Group</DialogTitle>
                 </DialogHeader>

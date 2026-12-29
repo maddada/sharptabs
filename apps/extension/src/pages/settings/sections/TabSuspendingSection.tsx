@@ -47,14 +47,6 @@ export const TabSuspendingSection = ({ settings, updateSetting }: TabSuspendingS
                     updateSetting={updateSetting}
                 />
                 <SettingsToggle
-                    label="Auto suspend side panel pages"
-                    description="Allow sidebar pages to be automatically suspended when inactive"
-                    settingKey="autoSuspendPanelPages"
-                    checked={settings.autoSuspendPanelPages}
-                    defaultValue={defaultSettings.autoSuspendPanelPages}
-                    updateSetting={updateSetting}
-                />
-                <SettingsToggle
                     label="Auto suspend grouped tabs"
                     description="Allow grouped tabs to be automatically suspended when inactive"
                     settingKey="enableSuspendingGroupedTabs"

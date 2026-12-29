@@ -7,6 +7,7 @@ import { Active, Over } from "@dnd-kit/core";
 import { arrayMove } from "@dnd-kit/sortable";
 import { ChromeTabOperations } from "../chromeTabOperations";
 import { loadTabs } from "../loadTabs";
+import { moveGroupToNewWindow } from "@/utils/tabs/moveGroupToNewWindow";
 import { DragContext } from "../types/dragDrop";
 import { shouldSkipOperation } from "./dragDropValidation";
 import { dropHandlers } from "./dropHandlers";
@@ -529,19 +530,8 @@ export async function handleDragEnd(
                 const group = activeItemData as TabGroup;
 
                 if (targetWindowId === -1) {
-                    // Create new window
-                    const newWindow = await chrome.windows.create({});
-                    finalWindowId = newWindow.id ?? -1;
-                    if (group.tabs.length > 1) {
-                        await chrome.tabGroups.move(group.id, { windowId: newWindow.id, index: 0 });
-                    }
-                    // Close the empty new tab
-                    const tabs = await chrome.tabs.query({ windowId: newWindow.id });
-                    for (const tab of tabs) {
-                        if (tab.groupId === -1) {
-                            chrome.tabs.remove(tab.id ?? 0);
-                        }
-                    }
+                    // Create new window and move group (including single-tab groups)
+                    finalWindowId = (await moveGroupToNewWindow(group)) ?? -1;
                 } else {
                     // Move to existing window
                     const groupTitle = group.title;

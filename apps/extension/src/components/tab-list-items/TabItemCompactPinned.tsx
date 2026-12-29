@@ -16,7 +16,7 @@ import { Volume2, VolumeX } from "lucide-react";
 import { TabFavicon } from "./TabFavicon";
 import { TabItemState } from "./TabItem";
 import { ContextMenuItems } from "./TabItemContextMenuItems";
-import { handleAuxClick, handleCloseTab, handleMouseDown, toggleMute } from "./TabItemHandlers";
+import { handleAuxClick, handleMouseDown, toggleMute } from "./TabItemHandlers";
 
 type TabItemCompactPinnedProps = {
     tab: Tab;
@@ -126,16 +126,7 @@ export const TabItemCompactPinned = ({ tab, isOverlay = false, onSelect, selecte
                             if (onSelect) onSelect(tab.id, e);
                         }}
                         onMouseDown={(e) => handleMouseDown(e)}
-                        onAuxClick={(e) => {
-                            if (e.button === 1) {
-                                // Middle click
-                                e.preventDefault();
-                                e.stopPropagation();
-                                handleCloseTab(e, tab);
-                            } else {
-                                handleAuxClick(e, tab);
-                            }
-                        }}
+                        onAuxClick={(e) => handleAuxClick(e, tab)}
                         onKeyDown={(e) => {
                             if (e.key === "Enter" || e.key === " ") {
                                 e.preventDefault();

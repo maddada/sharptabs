@@ -10,6 +10,7 @@ import { cn } from "@/utils/cn";
 import { ChevronDown, ChevronRight, RefreshCcw } from "lucide-react";
 import { useState } from "react";
 import { handleRestoreSession, handleRestoreSingleGroup, handleRestoreSingleTab } from "./sessionHandlers"; // Need to create these
+import { resolveThemeType } from "@/utils/applyTheme";
 import { isDiscardedTab, isSuspendedByChrome } from "@/utils/tabs/isDiscardedTab";
 
 // Define props for the new component
@@ -105,10 +106,10 @@ export function SessionRestoreDetailDialog({ session, isOpen, onClose }: Session
             }}
         >
             <DialogContent
+                hideCloseButton
                 aria-describedby={undefined}
                 className="max-w-[calc(100vw-2rem)] rounded-lg px-4 sm:w-[400px] sm:max-w-[calc(100vw-2rem)] sm:px-6"
             >
-                <style>{`button:has(> svg.lucide-x) { display: none; }`}</style>
                 <DialogHeader>
                     <DialogTitle>Restore Items from Session</DialogTitle>
                     <DialogDescription>
@@ -130,7 +131,7 @@ export function SessionRestoreDetailDialog({ session, isOpen, onClose }: Session
                         // Use the new component here too
                         <SessionDetailTabItem key={`pinned-tab-${index}`} tab={tab} settings={settings} onRestore={handleRestoreSingleTab} />
                     ))}
-                    {session.pinnedTabs.length > 0 && session.pinnedTabs.length > 0 && <hr className="my-3" />}
+                    {session.pinnedTabs.length > 0 && (session.tabGroups.length > 0 || session.regularTabs.length > 0) && <hr className="my-3" />}
                     {/* Render Tab Groups */}
                     {session.tabGroups.map((group, index) => {
                         const isCollapsed = collapsedDialogGroups.has(index);
@@ -148,7 +149,9 @@ export function SessionRestoreDetailDialog({ session, isOpen, onClose }: Session
                                                   .replaceAll("/40", "/" + String(settings.groupBgOpacity))
                                             : colorMap[groupColor].replaceAll("/40", "/" + String(settings.groupBgOpacity)), // Use solid color otherwise
                                         !isCollapsed && "rounded-b-none",
-                                        "text-white" // Assuming default text color contrast works
+                                        resolveThemeType(settings.themeType) === "light" && !settings.enableGroupTextColor
+                                            ? "text-[#333333]"
+                                            : "text-white"
                                     )}
                                     onClick={() => toggleGroup(index)}
                                 >
@@ -206,7 +209,7 @@ export function SessionRestoreDetailDialog({ session, isOpen, onClose }: Session
                     ))}
 
                     {/* Show message if session is empty */}
-                    {session.tabGroups.length === 0 && session.regularTabs.length === 0 && (
+                    {session.pinnedTabs.length === 0 && session.tabGroups.length === 0 && session.regularTabs.length === 0 && (
                         <p className="text-center text-muted-foreground">This saved session is empty.</p>
                     )}
                 </div>

@@ -7,6 +7,7 @@ import { useTabManagerStore } from "@/stores/tabManagerStore";
 import { CombinedItem, ItemType } from "@/types/CombinedItem";
 import { Tab } from "@/types/Tab";
 import { TabGroup } from "@/types/TabGroup";
+import { resolveThemeType } from "@/utils/applyTheme";
 import { cn } from "@/utils/cn";
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -131,7 +132,7 @@ function OtherWindowGroup({ windowId, group }: { windowId: number; group: TabGro
 
     const groupHeaderColor = settings.enableGroupTextColor
         ? settings.groupTextColor || "#ffffff"
-        : settings.themeType === "light"
+        : resolveThemeType(settings.themeType) === "light"
           ? "#333333"
           : "#ffffff";
 

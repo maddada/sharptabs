@@ -1,5 +1,9 @@
+import { useSettingsStore } from "@/stores/settingsStore";
 import { useTabManagerStore } from "@/stores/tabManagerStore";
 import { useTabsStore } from "@/stores/tabsStore";
+import { deleteUselessTabsWithChromeAi } from "@/utils/ai/chromeBuiltInAi";
+import { getUnavailableAiMessage, resolveAiProvider } from "@/utils/ai/resolveAiProvider";
+import { consolidateUselessTabGroups, extractActualTabUrl } from "@/utils/ai/tabBatching";
 import { callGeminiDirect } from "@/utils/geminiDirectCall";
 import { getConvexProxyUrl } from "@/utils/getConvexProxyUrl";
 import { getDeleteUselessTabsPrompt } from "@/utils/tabs/getGroupingPrompts";
@@ -10,6 +14,7 @@ export async function handleDeleteUselessTabs(isPremium: boolean, userEmail?: st
     const { pinnedTabs, regularTabs, tabGroups } = useTabsStore.getState();
     const groupedTabs = tabGroups.map((group) => group.tabs).flat();
     const allTabs = [...pinnedTabs, ...regularTabs, ...groupedTabs];
+    const { useChromeBuiltInAi } = useSettingsStore.getState().settings;
     const {
         setToastDuration,
         setIsDeleteUselessTabsDialogOpen,
@@ -19,48 +24,32 @@ export async function handleDeleteUselessTabs(isPremium: boolean, userEmail?: st
 
     setIsDeleteUselessTabsLoading(true);
 
-    const normalizedGeminiApiKey = geminiApiKey?.trim();
-    const hasOwnApiKey = Boolean(normalizedGeminiApiKey);
-    const shouldUseDirectByok = hasOwnApiKey && (!isPremium || !userEmail);
-
     try {
-        if (!isPremium && !hasOwnApiKey) {
-            setIsDeleteUselessTabsLoading(false);
-            toast.error("You need to be on a paid plan or provide your own Gemini API key to use delete useless tabs");
-            return;
-        }
+        const provider = await resolveAiProvider({
+            isPremium,
+            userEmail,
+            geminiApiKey,
+            useChromeBuiltInAi,
+        });
 
-        if (!userEmail && !hasOwnApiKey) {
+        if (provider.kind === "none") {
             setIsDeleteUselessTabsLoading(false);
-            toast.error("Please sign in or provide your own Gemini API key to use delete useless tabs feature");
+            toast.error(getUnavailableAiMessage("AI Auto Clean", provider));
             return;
         }
 
         // Gather all tabs to analyze
-        const tabsToAnalyze = allTabs.map((tab) => {
-            let url = tab.url;
-            let title = tab.title;
+        const fullTabsToAnalyze = allTabs.map((tab) => ({
+            id: tab.id,
+            title: tab.title,
+            url: extractActualTabUrl(tab.url) || "No URL",
+        }));
 
-            // Skip extension URLs
-            if (url.startsWith("chrome-extension://") || url.startsWith("extension://")) {
-                if (url.includes("&url=")) {
-                    // Extract the substring between "&url=" and the next "&" (or end of string), then decode it
-                    const urlMatch = url.match(/&url=([^&]*)/);
-                    url = urlMatch ? decodeURIComponent(urlMatch[1]) : "No URL";
-                } else {
-                    url = "No URL";
-                }
-            }
-
-            url = url.length > 50 ? url.slice(0, 50) : url;
-            title = tab.title.slice(0, 40);
-
-            return {
-                id: tab.id,
-                title: title,
-                url: url,
-            };
-        });
+        const tabsToAnalyze = fullTabsToAnalyze.map((tab) => ({
+            id: tab.id,
+            title: tab.title.slice(0, 40),
+            url: tab.url.length > 50 ? tab.url.slice(0, 50) : tab.url,
+        }));
 
         if (tabsToAnalyze.length === 0) {
             toast.error("No tabs to analyze.");
@@ -68,17 +57,38 @@ export async function handleDeleteUselessTabs(isPremium: boolean, userEmail?: st
             return;
         }
 
-        // Build prompt
-        const prompt = getDeleteUselessTabsPrompt(tabsToAnalyze);
-        console.log("prompt to delete useless tabs:", prompt);
+        const loadingToastId =
+            provider.kind === "chrome"
+                ? toast.loading(`Analyzing ${tabsToAnalyze.length} tabs with Chrome AI...`, {
+                      position: "top-center",
+                      closeButton: true,
+                  })
+                : undefined;
 
-        // Create the AI promise - use direct call for BYOK, proxy for premium
+        const onChromeProgress = (completed: number, total: number) => {
+            if (loadingToastId === undefined || total <= 1) return;
+            toast.loading(`Analyzing ${tabsToAnalyze.length} tabs with Chrome AI (batch ${completed}/${total})...`, {
+                id: loadingToastId,
+                position: "top-center",
+                closeButton: true,
+            });
+        };
+
+        // Create the AI promise - supports Chrome's built-in AI (programmatic batching), BYOK, and Premium proxy
         const aiPromise = async () => {
+            if (provider.kind === "chrome") {
+                const groups = await deleteUselessTabsWithChromeAi(fullTabsToAnalyze, { onProgress: onChromeProgress });
+                return { groups, tabCount: fullTabsToAnalyze.length };
+            }
+
+            const prompt = getDeleteUselessTabsPrompt(tabsToAnalyze);
+            console.log("prompt to delete useless tabs:", prompt);
+
             let responseText: string;
 
-            if (shouldUseDirectByok && normalizedGeminiApiKey) {
+            if (provider.kind === "byok") {
                 // BYOK: Call Gemini API directly from frontend
-                responseText = await callGeminiDirect(normalizedGeminiApiKey, prompt, "deleteUseless");
+                responseText = await callGeminiDirect(provider.apiKey, prompt, "deleteUseless");
             } else {
                 // Premium: Use backend proxy
                 const convexUrl = getConvexProxyUrl();
@@ -93,7 +103,7 @@ export async function handleDeleteUselessTabs(isPremium: boolean, userEmail?: st
                         "Content-Type": "application/json",
                     },
                     body: JSON.stringify({
-                        email: userEmail,
+                        email: provider.email,
                         prompt: prompt,
                     }),
                 });
@@ -117,12 +127,11 @@ export async function handleDeleteUselessTabs(isPremium: boolean, userEmail?: st
             // Parse JSON from response
             const jsonStart = responseText.indexOf("[");
             const jsonEnd = responseText.lastIndexOf("]");
-            let groups = [];
-            if (jsonStart !== -1 && jsonEnd !== -1) {
-                groups = JSON.parse(responseText.slice(jsonStart, jsonEnd + 1));
-            } else {
+            if (jsonStart === -1 || jsonEnd === -1) {
                 throw new Error("AI did not return a valid JSON array.");
             }
+            const parsedGroups = JSON.parse(responseText.slice(jsonStart, jsonEnd + 1));
+            const groups = consolidateUselessTabGroups(parsedGroups, new Set(tabsToAnalyze.map((t) => t.id)));
 
             return { groups, tabCount: tabsToAnalyze.length };
         };
@@ -130,30 +139,48 @@ export async function handleDeleteUselessTabs(isPremium: boolean, userEmail?: st
         // Execute the promise and show toast feedback
         const promise = aiPromise();
 
-        // Use toast.promise for automatic loading/success/error handling
-        toast.promise(promise, {
-            position: "top-center",
-            loading: `Analyzing ${tabsToAnalyze.length} tabs to identify useless ones...`,
-            closeButton: true,
-            duration: 3000,
-            success: (data) => {
-                const totalUselessTabs = data.groups.reduce((sum: number, group: any) => sum + group.tabIds.length, 0);
-                if (totalUselessTabs === 0) {
-                    return "No useless tabs found";
-                }
-                return `Found ${totalUselessTabs} useless tabs across ${data.groups.length} categories`;
-            },
-            error: (error) => {
+        if (loadingToastId !== undefined) {
+            try {
+                const data = await promise;
+                const totalUselessTabs = data.groups.reduce((sum, group) => sum + group.tabIds.length, 0);
+                const message =
+                    totalUselessTabs === 0
+                        ? "No useless tabs found"
+                        : `Found ${totalUselessTabs} useless tabs across ${data.groups.length} categories`;
+                toast.success(message, { id: loadingToastId, position: "top-center", duration: 3000 });
+                setDeleteUselessTabsGroups(data.groups);
+                setIsDeleteUselessTabsDialogOpen(true);
+            } catch (error) {
                 const errorMessage = error instanceof Error ? error.message : "Failed to analyze tabs. Please try again.";
-                return errorMessage;
-            },
-        });
+                toast.error(errorMessage, { id: loadingToastId, position: "top-center", duration: 4000 });
+                throw error;
+            }
+        } else {
+            // Use toast.promise for automatic loading/success/error handling
+            toast.promise(promise, {
+                position: "top-center",
+                loading: `Analyzing ${tabsToAnalyze.length} tabs to identify useless ones...`,
+                closeButton: true,
+                duration: 3000,
+                success: (data) => {
+                    const totalUselessTabs = data.groups.reduce((sum: number, group: any) => sum + group.tabIds.length, 0);
+                    if (totalUselessTabs === 0) {
+                        return "No useless tabs found";
+                    }
+                    return `Found ${totalUselessTabs} useless tabs across ${data.groups.length} categories`;
+                },
+                error: (error) => {
+                    const errorMessage = error instanceof Error ? error.message : "Failed to analyze tabs. Please try again.";
+                    return errorMessage;
+                },
+            });
 
-        // Await the actual result
-        const { groups } = await promise;
+            // Await the actual result
+            const { groups } = await promise;
 
-        setDeleteUselessTabsGroups(groups);
-        setIsDeleteUselessTabsDialogOpen(true);
+            setDeleteUselessTabsGroups(groups);
+            setIsDeleteUselessTabsDialogOpen(true);
+        }
     } catch (error: unknown) {
         const errorMessage = error instanceof Error ? error.message : "Unknown error";
         console.log("Failed to get AI analysis: ", errorMessage);

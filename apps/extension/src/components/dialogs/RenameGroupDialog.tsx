@@ -8,6 +8,8 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useTabManagerStore } from "@/stores/tabManagerStore";
 import { TabGroup } from "@/types/TabGroup";
 import { cn } from "@/utils/cn";
+import { getChromeBuiltInAiAvailability, nameGroupWithChromeAi } from "@/utils/ai/chromeBuiltInAi";
+import { getUnavailableAiMessage, resolveAiProvider } from "@/utils/ai/resolveAiProvider";
 import { callGeminiDirect } from "@/utils/geminiDirectCall";
 import { getConvexProxyUrl } from "@/utils/getConvexProxyUrl";
 import { getGenerateGroupNamePrompt } from "@/utils/tabs/getGroupingPrompts";
@@ -21,39 +23,39 @@ async function generateNewAiName(
     isPremium: boolean,
     userEmail: string | null | undefined,
     geminiApiKey: string | undefined,
+    useChromeBuiltInAi: boolean,
     setNewGroupName: (name: string) => void,
     setDisableGenerateNewAiName: (disable: boolean) => void,
     setIsGenerating: (generating: boolean) => void
 ) {
-    const normalizedGeminiApiKey = geminiApiKey?.trim();
-    const hasOwnApiKey = Boolean(normalizedGeminiApiKey);
-    const shouldUseDirectByok = hasOwnApiKey && (!isPremium || !userEmail);
-
-    if (!isPremium && !hasOwnApiKey) {
-        toast.error("This feature requires your own Gemini API key or the optional AI subscription");
-        return;
-    }
-
-    if (!userEmail && !hasOwnApiKey) {
-        toast.error("Please sign in or provide your own Gemini API key to use AI group naming");
-        return;
-    }
-
     e.preventDefault();
+    const provider = await resolveAiProvider({
+        isPremium,
+        userEmail,
+        geminiApiKey,
+        useChromeBuiltInAi,
+    });
+
+    if (provider.kind === "none") {
+        toast.error(getUnavailableAiMessage("AI group naming", provider));
+        return;
+    }
+
     setDisableGenerateNewAiName(true);
     setIsGenerating(true);
 
     try {
-        const prompt = getGenerateGroupNamePrompt(group.tabs);
-        console.log(prompt);
-
         let responseText: string;
 
-        if (shouldUseDirectByok && normalizedGeminiApiKey) {
-            // BYOK: Call Gemini API directly from frontend
-            responseText = await callGeminiDirect(normalizedGeminiApiKey, prompt, "nameGroup");
+        if (provider.kind === "chrome") {
+            responseText = await nameGroupWithChromeAi(group.tabs);
+        } else if (provider.kind === "byok") {
+            const prompt = getGenerateGroupNamePrompt(group.tabs);
+            console.log(prompt);
+            responseText = await callGeminiDirect(provider.apiKey, prompt, "nameGroup");
         } else {
-            // Premium: Use backend proxy
+            const prompt = getGenerateGroupNamePrompt(group.tabs);
+            console.log(prompt);
             const convexUrl = getConvexProxyUrl();
 
             if (!convexUrl) {
@@ -68,7 +70,7 @@ async function generateNewAiName(
                     "Content-Type": "application/json",
                 },
                 body: JSON.stringify({
-                    email: userEmail,
+                    email: provider.email,
                     prompt: prompt,
                 }),
             });
@@ -92,7 +94,9 @@ async function generateNewAiName(
         console.log(responseText);
         const [groupName, color] = responseText.split("|");
         console.log(color);
-        setNewGroupName(groupName);
+        if (groupName?.trim()) {
+            setNewGroupName(groupName.trim());
+        }
         setIsGenerating(false);
     } catch (error) {
         console.log("Error generating group name:", error);
@@ -114,8 +118,10 @@ export function RenameGroupDialog() {
     const user = useAuthStore((state) => state.user);
     const aiAutoGroupNaming = useSettingsStore((state) => state.settings.aiAutoGroupNaming);
     const geminiApiKey = useSettingsStore((state) => state.settings.geminiApiKey);
+    const useChromeBuiltInAi = useSettingsStore((state) => state.settings.useChromeBuiltInAi);
+    const [chromeAiReady, setChromeAiReady] = useState(false);
     const hasOwnApiKey = Boolean(geminiApiKey?.trim());
-    const canUseAI = (isPremium || hasOwnApiKey) && aiAutoGroupNaming;
+    const canUseAI = (isPremium || hasOwnApiKey || (useChromeBuiltInAi && chromeAiReady)) && aiAutoGroupNaming;
 
     useEffect(() => {
         if (isRenameModalOpen === true) {
@@ -124,8 +130,21 @@ export function RenameGroupDialog() {
             setDisableGenerateNewAiName(false);
             setIsGenerating(false);
             setNewGroupName(group?.title || "");
+
+            if (aiAutoGroupNaming && !isPremium && !hasOwnApiKey && useChromeBuiltInAi) {
+                let cancelled = false;
+                getChromeBuiltInAiAvailability().then((status) => {
+                    if (!cancelled) {
+                        setChromeAiReady(status === "available");
+                    }
+                });
+                return () => {
+                    cancelled = true;
+                };
+            }
+            setChromeAiReady(false);
         }
-    }, [isRenameModalOpen, group?.title]);
+    }, [isRenameModalOpen, group?.title, aiAutoGroupNaming, isPremium, hasOwnApiKey, useChromeBuiltInAi]);
 
     async function handleRename() {
         try {
@@ -150,6 +169,7 @@ export function RenameGroupDialog() {
         >
             <DialogContent
                 id="rename-group-dialog"
+                hideCloseButton
                 aria-describedby={undefined}
                 className="max-w-[calc(100vw-2rem)] rounded-lg px-4 sm:w-[400px] sm:max-w-[calc(100vw-2rem)] sm:px-6"
                 onInteractOutside={(e) => {
@@ -161,7 +181,6 @@ export function RenameGroupDialog() {
                     }
                 }}
             >
-                <style>{`button:has(> svg.lucide-x) { display: none; }`}</style>
                 <DialogHeader>
                     <DialogTitle>Rename</DialogTitle>
                 </DialogHeader>
@@ -195,6 +214,7 @@ export function RenameGroupDialog() {
                                     isPremium,
                                     user?.email,
                                     geminiApiKey,
+                                    useChromeBuiltInAi,
                                     setNewGroupName,
                                     setDisableGenerateNewAiName,
                                     setIsGenerating

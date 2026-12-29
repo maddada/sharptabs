@@ -1,11 +1,19 @@
 import { discardTabsNativelySafely } from "@/utils/tabs/discardTabsNativelySafely";
-import { isNewTab } from "@/utils/tabs/isNewTab";
+import { filterSuspendableTabs } from "@/utils/tabs/filterSuspendableTabs";
 
 export async function handleSuspendWindowTabs() {
     console.log(`[Suspend] handleSuspendWindowTabs called`);
 
-    const tabs = await chrome.tabs.query({ currentWindow: true });
-    const tabsToSuspend = tabs.filter((tab) => !tab.active && !isNewTab(tab));
+    const [tabs, settings] = await Promise.all([
+        chrome.tabs.query({ currentWindow: true }),
+        chrome.storage.local.get(["autoSuspendPinnedTabs", "enableSuspendingGroupedTabs", "autoSuspendExcludedDomains"]),
+    ]);
+
+    const tabsToSuspend = filterSuspendableTabs(tabs, {
+        autoSuspendPinnedTabs: settings.autoSuspendPinnedTabs,
+        enableSuspendingGroupedTabs: settings.enableSuspendingGroupedTabs,
+        autoSuspendExcludedDomains: settings.autoSuspendExcludedDomains,
+    });
 
     console.log(`[Suspend] Found ${tabsToSuspend.length} tab(s) to suspend in window`);
 

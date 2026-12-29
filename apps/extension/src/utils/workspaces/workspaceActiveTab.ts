@@ -219,14 +219,18 @@ export async function getCurrentTabWorkspace(tabId: number, windowId: number): P
             }
         }
 
-        // Check individual tab assignments
+        // Check individual tab assignments (prefer tabId first so duplicate URLs in different workspaces stay distinct)
         for (const workspaceId in windowAssignments) {
             const workspace = windowAssignments[workspaceId];
-            if (workspace.tabs) {
-                const matchingTab = workspace.tabs.find((t: { url: string }) => urlsMatch(t.url, tabOriginalUrl));
-                if (matchingTab) {
-                    return workspaceId;
-                }
+            if (workspace.tabs?.some((t: { tabId?: number }) => t.tabId != null && t.tabId === tabId)) {
+                return workspaceId;
+            }
+        }
+
+        for (const workspaceId in windowAssignments) {
+            const workspace = windowAssignments[workspaceId];
+            if (workspace.tabs?.some((t: { url: string; tabId?: number }) => t.tabId == null && urlsMatch(t.url, tabOriginalUrl))) {
+                return workspaceId;
             }
         }
 

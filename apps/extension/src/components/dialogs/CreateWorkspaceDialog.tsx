@@ -47,10 +47,10 @@ export function CreateWorkspaceDialog({ open, onOpenChange }: CreateWorkspaceDia
     return (
         <Dialog open={open} onOpenChange={onOpenChange} aria-describedby={undefined}>
             <DialogContent
+                hideCloseButton
                 className="max-w-[calc(100vw-2rem)] rounded-lg px-4 sm:w-[400px] sm:max-w-[calc(100vw-2rem)] sm:px-6"
                 aria-describedby={undefined}
             >
-                <style>{`button:has(> svg.lucide-x) { display: none; }`}</style>
                 <DialogHeader>
                     <DialogTitle>New Workspace</DialogTitle>
                 </DialogHeader>

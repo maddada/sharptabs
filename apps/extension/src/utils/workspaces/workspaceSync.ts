@@ -6,6 +6,7 @@
 import { addGroupToWorkspace } from "./workspaceHandlers";
 import { isNewTab } from "../tabs/isNewTab";
 import { debouncedReorderTabsByWorkspace } from "./workspaceReorder";
+import { WorkspaceAssignments } from "@/types/Workspace";
 
 let syncTimeout: NodeJS.Timeout | null = null;
 
@@ -228,6 +229,159 @@ export function debouncedSyncWorkspaces(windowId: number): void {
 }
 
 /**
+ * Pure reconciliation of a window's workspace assignments against the currently open tabs and groups.
+ *
+ * Prevents duplicate-URL collisions by:
+ * 1. Matching existing `tabId`s across all custom workspaces first and claiming those IDs.
+ * 2. Matching entries without a `tabId` (e.g. after browser restart / update cleanup) only against
+ *    unclaimed tabs, preferring tabs in the same workspace's groups and closest to the saved index.
+ * 3. Never falling back to URL matching when an entry had a specific `tabId` that was closed, so
+ *    closing a duplicate tab in one workspace does not steal a tab with the same URL from another.
+ */
+export function reconcileWorkspaceAssignmentsForWindow(
+    windowAssignments: WorkspaceAssignments,
+    tabs: chrome.tabs.Tab[],
+    groups: chrome.tabGroups.TabGroup[]
+): WorkspaceAssignments {
+    const result: WorkspaceAssignments = {};
+    const workspaceIds = Object.keys(windowAssignments).filter((id) => id !== "general" && Boolean(windowAssignments[id]));
+
+    const claimedGroupIds = new Set<number>();
+    const groupIdToWorkspace = new Map<number, string>();
+    const updatedGroupsByWorkspace: Record<string, WorkspaceAssignments[string]["groups"]> = {};
+
+    // Resolve groups per workspace first
+    for (const workspaceId of workspaceIds) {
+        const workspace = windowAssignments[workspaceId];
+        if (!workspace) continue;
+
+        const updatedGroups: WorkspaceAssignments[string]["groups"] = [];
+        for (const assignedGroup of workspace.groups || []) {
+            // First, try to match by tab URLs (more reliable for renamed groups)
+            let currentGroup: chrome.tabGroups.TabGroup | undefined;
+            for (const group of groups) {
+                if (claimedGroupIds.has(group.id)) continue;
+                const groupTabs = tabs.filter((t) => t.groupId === group.id);
+                const groupTabUrls = groupTabs.map((t) => extractOriginalUrl(t.url || ""));
+
+                const urlsMatchBidirectional =
+                    assignedGroup.tabUrls.length === groupTabUrls.length &&
+                    assignedGroup.tabUrls.every((url: string) => groupTabUrls.includes(url)) &&
+                    groupTabUrls.every((url) => assignedGroup.tabUrls.includes(url));
+
+                if (urlsMatchBidirectional) {
+                    currentGroup = group;
+                    break;
+                }
+            }
+
+            // Fallback: match by title and color
+            if (!currentGroup) {
+                currentGroup = groups.find(
+                    (g) => !claimedGroupIds.has(g.id) && g.title === assignedGroup.title && g.color === assignedGroup.color
+                );
+            }
+
+            if (currentGroup) {
+                claimedGroupIds.add(currentGroup.id);
+                groupIdToWorkspace.set(currentGroup.id, workspaceId);
+                const groupTabs = tabs.filter((t) => t.groupId === currentGroup.id);
+                const firstTabIndex = groupTabs.length > 0 ? groupTabs[0].index : 0;
+                updatedGroups.push({
+                    title: currentGroup.title || "",
+                    color: currentGroup.color,
+                    index: firstTabIndex,
+                    tabUrls: groupTabs.map((t) => extractOriginalUrl(t.url || "")),
+                });
+            }
+        }
+
+        updatedGroupsByWorkspace[workspaceId] = updatedGroups;
+    }
+
+    // Two-pass tab matching across all custom workspaces so no two workspaces claim the same tab
+    const claimedTabIds = new Set<number>();
+    const tabById = new Map<number, chrome.tabs.Tab>();
+    for (const tab of tabs) {
+        if (tab.id != null) {
+            tabById.set(tab.id, tab);
+        }
+    }
+
+    const resolvedSlots: Record<string, Array<WorkspaceAssignments[string]["tabs"][number] | null>> = {};
+
+    // Pass 1: exact tabId matches
+    for (const workspaceId of workspaceIds) {
+        const assignedTabs = windowAssignments[workspaceId]?.tabs || [];
+        resolvedSlots[workspaceId] = assignedTabs.map((assignedTab) => {
+            if (assignedTab.tabId == null) return null;
+            const currentTab = tabById.get(assignedTab.tabId);
+            if (!currentTab || currentTab.id == null || claimedTabIds.has(currentTab.id)) {
+                return null;
+            }
+            claimedTabIds.add(currentTab.id);
+            return {
+                url: extractOriginalUrl(currentTab.url || ""),
+                title: currentTab.title || "",
+                index: currentTab.index,
+                tabId: currentTab.id,
+            };
+        });
+    }
+
+    // Pass 2: URL fallback ONLY for entries without a tabId (e.g., after startup/update cleared stale IDs)
+    for (const workspaceId of workspaceIds) {
+        const assignedTabs = windowAssignments[workspaceId]?.tabs || [];
+        const slots = resolvedSlots[workspaceId];
+
+        for (let i = 0; i < assignedTabs.length; i++) {
+            const assignedTab = assignedTabs[i];
+            if (assignedTab.tabId != null || slots[i] !== null) continue;
+
+            const candidates = tabs.filter((t) => {
+                if (t.id == null || claimedTabIds.has(t.id)) return false;
+                if (!urlsMatch(t.url || "", assignedTab.url || "")) return false;
+                const ownerWorkspace = t.groupId != null ? groupIdToWorkspace.get(t.groupId) : undefined;
+                if (ownerWorkspace && ownerWorkspace !== workspaceId) return false;
+                return true;
+            });
+
+            if (candidates.length === 0) continue;
+
+            candidates.sort((a, b) => {
+                const aInOwnGroup = a.groupId != null && groupIdToWorkspace.get(a.groupId) === workspaceId ? 0 : 1;
+                const bInOwnGroup = b.groupId != null && groupIdToWorkspace.get(b.groupId) === workspaceId ? 0 : 1;
+                if (aInOwnGroup !== bInOwnGroup) return aInOwnGroup - bInOwnGroup;
+
+                const aDist = Math.abs(a.index - (assignedTab.index ?? 0));
+                const bDist = Math.abs(b.index - (assignedTab.index ?? 0));
+                return aDist - bDist;
+            });
+
+            const best = candidates[0];
+            if (best && best.id != null) {
+                claimedTabIds.add(best.id);
+                slots[i] = {
+                    url: extractOriginalUrl(best.url || ""),
+                    title: best.title || "",
+                    index: best.index,
+                    tabId: best.id,
+                };
+            }
+        }
+    }
+
+    for (const workspaceId of workspaceIds) {
+        result[workspaceId] = {
+            groups: updatedGroupsByWorkspace[workspaceId] || [],
+            tabs: (resolvedSlots[workspaceId] || []).filter((t): t is NonNullable<typeof t> => t !== null),
+        };
+    }
+
+    return result;
+}
+
+/**
  * Capture current state of tabs/groups and update workspace assignments
  * This only updates metadata (like index, tabUrls) for already-assigned items
  */
@@ -250,7 +404,6 @@ async function captureAndSyncWorkspace(windowId: number): Promise<void> {
         }
 
         const workspaceAssignments = result.workspaceAssignments || {};
-        // const activeWorkspacePerWindow = result.activeWorkspacePerWindow || {};
 
         // Initialize window if needed
         if (!workspaceAssignments[windowId]) {
@@ -271,145 +424,7 @@ async function captureAndSyncWorkspace(windowId: number): Promise<void> {
             return;
         }
 
-        console.log(`[Workspace Sync] Found ${tabs.length} tabs and ${groups.length} groups in window`);
-        console.log(
-            `[Workspace Sync] Current groups in window:`,
-            groups.map((g) => ({ id: g.id, title: g.title, color: g.color }))
-        );
-        console.log(
-            `[Workspace Sync] All tabs in window:`,
-            tabs.map((t) => ({ id: t.id, url: t.url, groupId: t.groupId, isUngrouped: t.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE }))
-        );
-        console.log(`[Workspace Sync] TAB_GROUP_ID_NONE value:`, chrome.tabGroups.TAB_GROUP_ID_NONE);
-
-        // Update each workspace's assignments (not just the active one)
-        // Skip "general" workspace as it's computed dynamically
-        for (const workspaceId in workspaceAssignments[windowId]) {
-            if (workspaceId === "general") {
-                // General workspace should not have stored assignments - delete if present
-                delete workspaceAssignments[windowId]["general"];
-                continue;
-            }
-
-            const workspace = workspaceAssignments[windowId][workspaceId];
-            if (!workspace) continue;
-
-            console.log(`[Workspace Sync] Syncing workspace "${workspaceId}" - has ${workspace.groups.length} assigned groups`);
-
-            // Update group metadata (index, tabUrls) - keep only groups that still exist
-            const updatedGroups = [];
-            for (const assignedGroup of workspace.groups) {
-                console.log(`[Workspace Sync] Looking for assigned group:`, {
-                    title: assignedGroup.title,
-                    color: assignedGroup.color,
-                    tabCount: assignedGroup.tabUrls.length,
-                    tabUrls: assignedGroup.tabUrls,
-                });
-
-                // First, try to match by tab URLs (more reliable for renamed groups)
-                let currentGroup = null;
-                for (const group of groups) {
-                    const groupTabs = tabs.filter((t) => t.groupId === group.id);
-                    const groupTabUrls = groupTabs.map((t) => extractOriginalUrl(t.url || ""));
-
-                    console.log(`[Workspace Sync] Checking group "${group.title}" (${group.color}):`, {
-                        id: group.id,
-                        tabCount: groupTabUrls.length,
-                        tabUrls: groupTabUrls,
-                    });
-
-                    // Match if tab URLs are the same (handles renames/recolors)
-                    // Account for restore URL format by comparing original URLs
-                    const urlsMatchBidirectional =
-                        assignedGroup.tabUrls.length === groupTabUrls.length &&
-                        assignedGroup.tabUrls.every((url: string) => groupTabUrls.includes(url)) &&
-                        groupTabUrls.every((url) => assignedGroup.tabUrls.includes(url));
-
-                    console.log(`[Workspace Sync] URLs match (bidirectional): ${urlsMatchBidirectional}`);
-
-                    if (urlsMatchBidirectional) {
-                        currentGroup = group;
-                        console.log(`[Workspace Sync] ✓ Matched by URLs!`);
-                        break;
-                    }
-                }
-
-                // Fallback: match by title and color (for groups that haven't been synced yet)
-                if (!currentGroup) {
-                    currentGroup = groups.find((g) => g.title === assignedGroup.title && g.color === assignedGroup.color);
-                    if (currentGroup) {
-                        console.log(`[Workspace Sync] ✓ Matched by title+color (fallback)`);
-                    }
-                }
-
-                if (currentGroup) {
-                    const groupTabs = tabs.filter((t) => t.groupId === currentGroup.id);
-                    const firstTabIndex = groupTabs.length > 0 ? groupTabs[0].index : 0;
-                    updatedGroups.push({
-                        title: currentGroup.title || "",
-                        color: currentGroup.color,
-                        index: firstTabIndex,
-                        tabUrls: groupTabs.map((t) => extractOriginalUrl(t.url || "")),
-                    });
-                    console.log(`[Workspace Sync] ✓ Kept group in workspace "${workspaceId}": "${currentGroup.title}"`);
-                } else {
-                    console.log(`[Workspace Sync] ✗ Group not found, removing from workspace "${workspaceId}"`);
-                }
-                // If group doesn't exist anymore, it's removed (not pushed to updatedGroups)
-            }
-
-            // Update tab metadata (index, title) - keep only tabs that still exist
-            console.log(`[Workspace Sync] Syncing ${workspace.tabs.length} assigned tabs for workspace "${workspaceId}"`);
-            const updatedTabs = [];
-            for (const assignedTab of workspace.tabs) {
-                console.log(`[Workspace Sync] Looking for assigned tab:`, {
-                    url: assignedTab.url,
-                    title: assignedTab.title,
-                });
-
-                // Match tabs accounting for restore URL format
-                let currentTab: chrome.tabs.Tab | undefined;
-
-                if (assignedTab.tabId != null) {
-                    currentTab = tabs.find((t) => t.id === assignedTab.tabId);
-                }
-
-                if (!currentTab) {
-                    currentTab = tabs.find((t) => urlsMatch(t.url || "", assignedTab.url || ""));
-                }
-                if (currentTab) {
-                    console.log(`[Workspace Sync] ✓ Found tab:`, {
-                        id: currentTab.id,
-                        originalUrl: extractOriginalUrl(currentTab.url || ""),
-                        currentUrl: currentTab.url,
-                        assignedUrl: assignedTab.url,
-                        groupId: currentTab.groupId,
-                        isUngrouped: currentTab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE,
-                    });
-                    // Store the original URL (not the restore URL)
-                    updatedTabs.push({
-                        url: extractOriginalUrl(currentTab.url || ""),
-                        title: currentTab.title || "",
-                        index: currentTab.index,
-                        tabId: currentTab.id,
-                    });
-                } else {
-                    console.log(`[Workspace Sync] ✗ Tab not found with URL:`, assignedTab.url);
-                }
-                // If tab doesn't exist anymore (closed), it's removed (not pushed to updatedTabs)
-            }
-
-            workspaceAssignments[windowId][workspaceId] = {
-                groups: updatedGroups,
-                tabs: updatedTabs,
-            };
-
-            console.log(`[Workspace Sync] Workspace "${workspaceId}" after sync:`, {
-                groupCount: updatedGroups.length,
-                tabCount: updatedTabs.length,
-                groups: updatedGroups.map((g) => ({ title: g.title, color: g.color })),
-            });
-        }
+        workspaceAssignments[windowId] = reconcileWorkspaceAssignmentsForWindow(workspaceAssignments[windowId], tabs, groups);
 
         await chrome.storage.local.set({ workspaceAssignments });
         console.log(`[Workspace Sync] ✓ Synced workspaces for window ${windowId}`);

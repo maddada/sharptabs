@@ -120,6 +120,51 @@ export function findWorkspaceContainingTab(
 }
 
 /**
+ * Check if a tab is assigned to any custom workspace
+ */
+function isTabAssignedToAnyCustomWorkspace(
+    tab: Tab,
+    workspaceAssignments: WorkspaceAssignments,
+    allWorkspaces: WorkspaceDefinition[]
+): boolean {
+    const customWorkspaces = allWorkspaces.filter((w) => !w.isDefault);
+    return customWorkspaces.some((w) => isTabInWorkspace(tab, w.id, workspaceAssignments));
+}
+
+/**
+ * Check if a tab group is assigned to any custom workspace
+ */
+function isGroupAssignedToAnyCustomWorkspace(
+    group: TabGroup,
+    workspaceAssignments: WorkspaceAssignments,
+    allWorkspaces: WorkspaceDefinition[]
+): boolean {
+    const customWorkspaces = allWorkspaces.filter((w) => !w.isDefault);
+    return customWorkspaces.some((w) => isGroupInWorkspace(group, w.id, workspaceAssignments));
+}
+
+/**
+ * Find which workspace contains a specific tab by URL (only matching entries without a conflicting tabId)
+ */
+function findWorkspaceContainingTabByUnboundUrl(
+    tabUrl: string,
+    workspaceAssignments: WorkspaceAssignments,
+    allWorkspaces: WorkspaceDefinition[]
+): WorkspaceDefinition | null {
+    const customWorkspaces = allWorkspaces.filter((w) => !w.isDefault);
+
+    for (const workspace of customWorkspaces) {
+        const assignments = workspaceAssignments[workspace.id];
+        if (assignments?.tabs?.some((t) => t.tabId == null && urlsMatch(t.url, tabUrl))) {
+            return workspace;
+        }
+    }
+
+    const generalWorkspace = allWorkspaces.find((w) => w.isDefault);
+    return generalWorkspace || null;
+}
+
+/**
  * Find which workspace contains a specific tab by tabId
  */
 export async function findWorkspaceContainingTabById(
@@ -128,20 +173,16 @@ export async function findWorkspaceContainingTabById(
     allWorkspaces: WorkspaceDefinition[]
 ): Promise<WorkspaceDefinition | null> {
     try {
+        const tab = await chrome.tabs.get(tabId);
+        return await findWorkspaceForActiveTab(tab, workspaceAssignments, allWorkspaces);
+    } catch (error) {
         const customWorkspaces = allWorkspaces.filter((w) => !w.isDefault);
-
         for (const workspace of customWorkspaces) {
             const assignments = workspaceAssignments[workspace.id];
             if (assignments?.tabs?.some((t) => t.tabId != null && t.tabId === tabId)) {
                 return workspace;
             }
         }
-
-        const tab = await chrome.tabs.get(tabId);
-        if (tab.url) {
-            return findWorkspaceContainingTab(tab.url, workspaceAssignments, allWorkspaces);
-        }
-    } catch (error) {
         console.error("Error finding workspace for tab:", error);
     }
     return null;
@@ -199,6 +240,7 @@ export async function findWorkspaceForActiveTab(
                     return workspace;
                 }
             }
+            return findWorkspaceContainingTabByUnboundUrl(activeTab.url, workspaceAssignments, allWorkspaces);
         }
         return findWorkspaceContainingTab(activeTab.url, workspaceAssignments, allWorkspaces);
     }
@@ -225,8 +267,7 @@ export function filterItemsByWorkspace(
     // If "General" workspace is active, show items NOT in any custom workspace
     if (activeWorkspace.isDefault) {
         const assignedIdentifiers = getAssignedIdentifiers(workspaceAssignments, allWorkspaces);
-        const effectiveAssignedIdentifiers =
-            assignedIdentifiers.size > 0 ? assignedIdentifiers : (fallbackAssignedIdentifiers ?? assignedIdentifiers);
+        const useFallbackIdentifiers = assignedIdentifiers.size === 0 && (fallbackAssignedIdentifiers?.size ?? 0) > 0;
 
         return items.filter((item) => {
             // If sharePinnedTabs is enabled, always show pinned tabs regardless of workspace
@@ -236,12 +277,17 @@ export function filterItemsByWorkspace(
 
             if (item.type === ItemType.GROUP) {
                 const group = item.data as TabGroup;
-                const groupFingerprint = `${group.title}|${group.color}`;
-                return !effectiveAssignedIdentifiers.has(groupFingerprint);
+                if (useFallbackIdentifiers) {
+                    const groupFingerprint = `${group.title}|${group.color}`;
+                    return !fallbackAssignedIdentifiers!.has(groupFingerprint);
+                }
+                return !isGroupAssignedToAnyCustomWorkspace(group, workspaceAssignments, allWorkspaces);
             } else if (item.type === ItemType.REGULAR || item.type === ItemType.PINNED) {
                 const tab = item.data as Tab;
-                // Extract original URL before checking (handles restore URLs)
-                return !effectiveAssignedIdentifiers.has(extractOriginalUrl(tab.url));
+                if (useFallbackIdentifiers) {
+                    return !fallbackAssignedIdentifiers!.has(extractOriginalUrl(tab.url));
+                }
+                return !isTabAssignedToAnyCustomWorkspace(tab, workspaceAssignments, allWorkspaces);
             }
             return true;
         });

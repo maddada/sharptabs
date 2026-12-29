@@ -22,13 +22,15 @@ import { performSessionSave } from "./service_worker/performSessionSave";
 import { updateTabCount } from "./service_worker/updateTabCount";
 import { WorkspaceDefinition } from "./types/Workspace";
 import { gatherWorkspaceDiagnostics, exportWorkspaceStructureAsYAML } from "./utils/workspaces/workspaceDiagnostics";
-import { migrateWorkspaceAssignmentsOnStartup } from "./utils/workspaces/workspaceMigration";
+import { migrateWorkspaceAssignmentsOnStartup, reconcileWorkspaceAssignmentsOnUpdate } from "./utils/workspaces/workspaceMigration";
 import { initializeWorkspaceSyncListeners } from "./utils/workspaces/workspaceSync";
 import { debouncedReorderTabsByWorkspace } from "./utils/workspaces/workspaceReorder";
 import { saveLastActiveTabForWorkspace, getCurrentTabWorkspace, cleanupClosedWindowData } from "./utils/workspaces/workspaceActiveTab";
 import { handleSuspendCurrentTab } from "./service_worker/handleSuspendCurrentTab";
 import { handleSuspendGroupTabs } from "./service_worker/handleSuspendGroupTabs";
 import { handleSuspendWindowTabs } from "./service_worker/handleSuspendWindowTabs";
+import { restoreSessionInBackground, restoreSingleGroupInBackground } from "./service_worker/restoreSession";
+import { isExcludedDomain } from "./utils/tabs/isExcludedDomain";
 import { isNewTab } from "./utils/tabs/isNewTab";
 
 console.log("Service worker loaded");
@@ -56,27 +58,27 @@ async function updateTabLastActiveTimestamp(tabId: number) {
     }
 }
 
-// Check if a URL is in the excluded domains list
-function isExcludedDomain(url: string | undefined, excludedDomains: string[]): boolean {
-    if (!url || !excludedDomains || excludedDomains.length === 0) return false;
-
+// Seed missing activity timestamps for currently open tabs so restored background tabs
+// start their auto-suspend clock even before they are manually activated once.
+async function seedMissingTabTimestamps() {
     try {
-        const hostname = new URL(url).hostname.toLowerCase();
+        const [tabs, result] = await Promise.all([chrome.tabs.query({}), chrome.storage.local.get([TAB_LAST_ACTIVE_KEY])]);
+        const timestamps: Record<number, number> = result[TAB_LAST_ACTIVE_KEY] || {};
+        const now = Date.now();
+        let changed = false;
 
-        return excludedDomains.some((domain) => {
-            const domainLower = domain.toLowerCase();
-
-            // Handle wildcard patterns like *.google.com
-            if (domainLower.startsWith("*.")) {
-                const baseDomain = domainLower.substring(2);
-                return hostname === baseDomain || hostname.endsWith("." + baseDomain);
+        for (const tab of tabs) {
+            if (tab.id != null && timestamps[tab.id] == null) {
+                timestamps[tab.id] = now;
+                changed = true;
             }
+        }
 
-            // Handle exact domain matching (google.com should match google.com and www.google.com)
-            return hostname === domainLower || hostname === "www." + domainLower;
-        });
-    } catch (e) {
-        return false;
+        if (changed) {
+            await chrome.storage.local.set({ [TAB_LAST_ACTIVE_KEY]: timestamps });
+        }
+    } catch (error) {
+        console.error("[Auto-Suspend] Error seeding tab timestamps:", error);
     }
 }
 
@@ -88,7 +90,6 @@ async function checkAndSuspendInactiveTabs() {
             "autoSuspendMinutes",
             "autoSuspendExcludedDomains",
             "autoSuspendPinnedTabs",
-            "autoSuspendPanelPages",
             "enableSuspendingGroupedTabs",
         ]);
 
@@ -104,8 +105,16 @@ async function checkAndSuspendInactiveTabs() {
         for (const tab of tabs) {
             if (!tab.id) continue;
 
+            // Record an initial timestamp for any open tab missing one (e.g. tabs restored at startup)
+            if (timestamps[tab.id] == null) {
+                timestamps[tab.id] = now;
+            }
+
             // Skip active tabs
-            if (tab.active) continue;
+            if (tab.active) {
+                timestamps[tab.id] = now;
+                continue;
+            }
 
             // Skip already discarded tabs
             if (tab.discarded) continue;
@@ -126,7 +135,7 @@ async function checkAndSuspendInactiveTabs() {
             if (tab.url?.startsWith("chrome://") || tab.url?.startsWith("chrome-extension://")) continue;
 
             // Check if tab has been inactive long enough
-            const lastActive = timestamps[tab.id] ?? now;
+            const lastActive = timestamps[tab.id];
             if (now - lastActive >= thresholdMs) {
                 try {
                     await chrome.tabs.discard(tab.id);
@@ -206,6 +215,10 @@ chrome.runtime.onInstalled.addListener(async (details) => {
         console.log("[Workspaces] Ensured 'General' workspace exists");
     }
 
+    if (details.reason === "update") {
+        await reconcileWorkspaceAssignmentsOnUpdate();
+    }
+
     // Set uninstall URL to redirect to feedback page
     chrome.runtime.setUninstallURL("https://sharptabs.com/feedback");
 
@@ -268,6 +281,8 @@ chrome.runtime.onInstalled.addListener(async (details) => {
         delayInMinutes: 1,
         periodInMinutes: 1,
     });
+
+    await seedMissingTabTimestamps();
 });
 
 // Handle context menu clicks
@@ -300,6 +315,8 @@ chrome.runtime.onStartup.addListener(async () => {
         delayInMinutes: 1,
         periodInMinutes: 1,
     });
+
+    await seedMissingTabTimestamps();
 });
 
 // Handle extension icon clicks based on user preference
@@ -690,6 +707,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             });
 
         return false; // Don't keep message channel open since we already responded
+    }
+
+    // Handle full session restoration in the background so closing the popup never aborts it
+    if (message.type === "RESTORE_SESSION" && message.session) {
+        sendResponse({ success: true });
+        restoreSessionInBackground(message.session, Boolean(message.slowerRestoration)).catch((error) => {
+            console.error("[Session Restore] Background restore failed:", error);
+        });
+        return false;
+    }
+
+    // Handle single group restoration in the background so it works from popup as well as sidepanel
+    if (message.type === "RESTORE_SINGLE_GROUP" && message.group && message.windowId) {
+        sendResponse({ success: true });
+        restoreSingleGroupInBackground(message.group, message.windowId, Boolean(message.slowerRestoration)).catch((error) => {
+            console.error("[Session Restore] Background group restore failed:", error);
+        });
+        return false;
     }
 
     // Handle recent tab navigation requests (back and forward buttons in tab manager header)

@@ -71,6 +71,7 @@ export const SettingsContent = ({
         <AiFeaturesSection
             settings={settings}
             updateSetting={updateSetting}
+            updateSettings={updateSettings}
             isPremium={isPremium}
             debouncedUpdateAutoOrganizePrompt={debouncedUpdateAutoOrganizePrompt}
         />

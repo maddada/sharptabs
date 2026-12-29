@@ -111,11 +111,11 @@ export function DeleteUselessTabsDialog({ open, onClose, tabsById, loading }: De
     };
 
     useEffect(() => {
-        setTimeout(() => {
-            if (open) {
-                acceptButtonRef.current?.focus();
-            }
+        if (!open) return;
+        const timer = setTimeout(() => {
+            acceptButtonRef.current?.focus({ preventScroll: true });
         }, 50);
+        return () => clearTimeout(timer);
     }, [open]);
 
     const totalTabsToClose = filteredGroups.reduce((sum, group) => sum + group.tabIds.length, 0);
@@ -124,14 +124,13 @@ export function DeleteUselessTabsDialog({ open, onClose, tabsById, loading }: De
         <AlertDialog open={open} onOpenChange={handleOpenChange}>
             <AlertDialogContent
                 id="delete-useless-tabs-dialog"
-                className="max-w-[calc(100vw-2rem)] rounded-lg px-4 sm:w-[400px] sm:max-w-[calc(100vw-2rem)] sm:px-6"
+                className="max-h-[calc(100%-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-lg px-4 sm:w-[400px] sm:max-w-[calc(100vw-2rem)] sm:px-6"
             >
-                <style>{`button:has(> svg.lucide-x) { display: none; }`}</style>
                 <AlertDialogHeader>
                     <AlertDialogTitle className="flex items-center gap-2">Suggested Tabs to Close</AlertDialogTitle>
                 </AlertDialogHeader>
                 <AlertDialogDescription>
-                    <div className="text-sm text-muted-foreground">
+                    <span className="text-sm text-muted-foreground">
                         {loading
                             ? "Analyzing tabs to cleanup..."
                             : totalTabsToClose > 0
@@ -139,7 +138,7 @@ export function DeleteUselessTabsDialog({ open, onClose, tabsById, loading }: De
                               : removedTabIds.size > 0
                                 ? "All suggested tabs have been closed."
                                 : "Didn't find any unnecessary tabs."}
-                    </div>
+                    </span>
                 </AlertDialogDescription>
                 {loading ? (
                     <div className="py-8 text-center text-muted-foreground">

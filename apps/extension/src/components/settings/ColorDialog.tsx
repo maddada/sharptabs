@@ -80,8 +80,7 @@ export function ColorDialog({ settings, updateSetting, isColorDialogOpen, setIsC
 
     return (
         <Dialog modal={true} open={isColorDialogOpen} onOpenChange={handleOpenChange}>
-            <DialogContent aria-describedby={undefined} className={className}>
-                <style>{`button:has(> svg.lucide-x) { display: none; }`}</style>
+            <DialogContent hideCloseButton aria-describedby={undefined} className={className}>
                 <DialogHeader>
                     <DialogTitle>Pick Color</DialogTitle>
                 </DialogHeader>

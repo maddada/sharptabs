@@ -42,16 +42,25 @@ const processManifestTemplate = (env: Record<string, string>) => ({
         const outputPath = path.resolve(__dirname, "public/manifest.json");
 
         if (fs.existsSync(templatePath)) {
-            let content = fs.readFileSync(templatePath, "utf-8");
+            const manifest = JSON.parse(fs.readFileSync(templatePath, "utf-8"));
+            const extensionKey = env.VITE_EXTENSION_KEY?.trim();
+            const oauthClientId = env.VITE_OAUTH_CLIENT_ID?.trim();
 
-            // Replace placeholders with environment variables
-            const extensionKey = env.VITE_EXTENSION_KEY || "__EXTENSION_KEY__";
-            const oauthClientId = env.VITE_OAUTH_CLIENT_ID || "__OAUTH_CLIENT_ID__";
+            if (extensionKey && extensionKey !== "__EXTENSION_KEY__") {
+                manifest.key = extensionKey;
+            } else {
+                delete manifest.key;
+            }
 
-            content = content.replace(/__EXTENSION_KEY__/g, extensionKey);
-            content = content.replace(/__OAUTH_CLIENT_ID__/g, oauthClientId);
+            if (oauthClientId && oauthClientId !== "__OAUTH_CLIENT_ID__") {
+                if (manifest.oauth2) {
+                    manifest.oauth2.client_id = oauthClientId;
+                }
+            } else {
+                delete manifest.oauth2;
+            }
 
-            fs.writeFileSync(outputPath, content);
+            fs.writeFileSync(outputPath, JSON.stringify(manifest, null, 4) + "\n");
         }
     },
 });
