@@ -334,6 +334,40 @@ export function prepareTabsForAi(tabs: AiTabInput[]): PreparedAiTab[] {
     });
 }
 
+const TOPIC_AFFINITY_BUCKETS: Array<{ bucket: string; pattern: RegExp }> = [
+    { bucket: "01-dev", pattern: /\b(github|gitlab|react|typescript|javascript|vite|tailwind|zustand|npm|node|webpack|css|html|api|sdk|docs|documentation|stackoverflow|localhost|dev|code|compiler|wasm|webassembly|indexeddb|oauth|http|quic|btree|trie|chrome|extension)\b/i },
+    { bucket: "02-ai", pattern: /\b(ai|llm|gemini|openai|chatgpt|claude|anthropic|huggingface|transformers|arxiv|webgpu|onnx|quantization|model|prompt|machine learning)\b/i },
+    { bucket: "03-travel", pattern: /\b(flight|flights|hotel|airbnb|booking|tripadvisor|travel|itinerary|tokyo|kyoto|osaka|japan|rail|pass|shibuya|narita|airport|tickets|vacation)\b/i },
+    { bucket: "04-food", pattern: /\b(recipe|recipes|cooking|kitchen|ramen|burger|sourdough|bread|salmon|pasta|curry|tiramisu|steak|coffee|seriouseats|nytimes\.com\/recipes|cookbook)\b/i },
+    { bucket: "05-finance-cloud", pattern: /\b(stripe|mrr|payout|billing|cost|budget|aws|s3|lambda|cloudflare|dns|vercel|deployment|analytics|invoice|bank|finance)\b/i },
+    { bucket: "06-work-collab", pattern: /\b(notion|slack|linear|jira|figma|calendar|gmail|mail|docs\.google|sheets\.google|slides\.google|roadmap|standup|okr|sprint|meeting)\b/i },
+    { bucket: "07-shopping", pattern: /\b(amazon|ebay|shopify|store|cart|checkout|price|charger|keyboard|headphones|monitor|docking|buy|shop)\b/i },
+    { bucket: "08-media-social", pattern: /\b(youtube|youtu\.be|spotify|netflix|twitch|reddit|linkedin|twitter|x\.com|podcast|music|playlist|video|news|bbc|verge|arstechnica|hacker news|ycombinator)\b/i },
+    { bucket: "09-cleanup", pattern: /\b(404|not found|error|login|signin|sign in|signup|password|reset|verify|search\?q=)\b/i },
+];
+
+function orderTabsByTopicAffinity(tabs: PreparedAiTab[]): PreparedAiTab[] {
+    const scored = tabs.map((tab, index) => {
+        const text = `${tab.title} ${tab.compactUrl}`;
+        let bucket = "99-general";
+        for (const candidate of TOPIC_AFFINITY_BUCKETS) {
+            if (candidate.pattern.test(text)) {
+                bucket = candidate.bucket;
+                break;
+            }
+        }
+        return { tab, bucket, index };
+    });
+
+    scored.sort((a, b) => {
+        const cmp = a.bucket.localeCompare(b.bucket);
+        if (cmp !== 0) return cmp;
+        return a.index - b.index;
+    });
+
+    return scored.map((entry) => entry.tab);
+}
+
 function splitLargeClusterBalanced(cluster: PreparedAiTab[], maxBatchSize: number, maxBatchChars: number): PreparedAiTab[][] {
     // Sort by path hint then title so tabs from the same repo / section / show stay in the same batch.
     const sorted = [...cluster].sort((a, b) => {
@@ -410,12 +444,26 @@ export function buildProgrammaticTabBatches(
 
     // Break oversized domain clusters into coherent balanced chunks first.
     const units: PreparedAiTab[][] = [];
+    const singletons: PreparedAiTab[] = [];
     for (const cluster of clustersMap.values()) {
+        if (cluster.length === 1) {
+            singletons.push(cluster[0]);
+            continue;
+        }
         const clusterChars = cluster.reduce((sum, t) => sum + t.line.length + 1, 0);
         if (cluster.length > maxBatchSize || clusterChars > maxBatchChars) {
             units.push(...splitLargeClusterBalanced(cluster, maxBatchSize, maxBatchChars));
         } else {
             units.push(cluster);
+        }
+    }
+
+    // Group single-tab domains by lightweight topic/token affinity so related
+    // singletons (e.g. travel, cooking, AI docs, dev tools) land in the SAME batch!
+    if (singletons.length > 0) {
+        const orderedSingletons = orderTabsByTopicAffinity(singletons);
+        for (let i = 0; i < orderedSingletons.length; i += maxBatchSize) {
+            units.push(orderedSingletons.slice(i, i + maxBatchSize));
         }
     }
 
@@ -454,18 +502,25 @@ export function formatGroupName(rawName: string): string {
     if (!cleaned) return "Other";
     if (OTHER_GROUP_ALIASES.has(cleaned.toLowerCase())) return "Other";
 
-    if (cleaned.length <= 14) return cleaned;
+    if (cleaned.length <= 14) {
+        return cleaned.replace(/[\s\-–—:,/|]+$/g, "").trim() || "Other";
+    }
 
     // Trim on a word boundary when possible to avoid ugly mid-word cuts.
+    let result: string;
     if (cleaned[14] === " ") {
-        return cleaned.slice(0, 14).trim();
+        result = cleaned.slice(0, 14).trim();
+    } else {
+        const sliced = cleaned.slice(0, 14);
+        const lastSpace = sliced.lastIndexOf(" ");
+        if (lastSpace >= 6) {
+            result = sliced.slice(0, lastSpace).trim();
+        } else {
+            result = sliced.trim();
+        }
     }
-    const sliced = cleaned.slice(0, 14);
-    const lastSpace = sliced.lastIndexOf(" ");
-    if (lastSpace >= 6) {
-        return sliced.slice(0, lastSpace).trim();
-    }
-    return sliced.trim();
+
+    return result.replace(/[\s\-–—:,/|]+$/g, "").trim() || "Other";
 }
 
 export function normalizeGroupNameKey(name: string): string {
@@ -769,6 +824,132 @@ export function consolidateAutoOrganizeGroups(
         }
     }
 
+    // Consolidate near-duplicate groups and reduce 1-tab group clutter across batches.
+    const getDominantDomain = (tabIds: number[]): string | null => {
+        const counts = new Map<string, number>();
+        for (const id of tabIds) {
+            const dk = tabsById.get(id)?.domainKey;
+            if (!dk || dk === "other") continue;
+            counts.set(dk, (counts.get(dk) ?? 0) + 1);
+        }
+        let best: string | null = null;
+        let bestCount = 0;
+        for (const [dk, count] of counts.entries()) {
+            if (count > bestCount) {
+                best = dk;
+                bestCount = count;
+            }
+        }
+        return best && bestCount >= Math.ceil(tabIds.length * 0.6) ? best : null;
+    };
+
+    const getFirstWord = (name: string): string => normalizeGroupNameKey(name).split(" ")[0] || "";
+
+    // Pass A: Merge small near-duplicate groups (same dominant domain + matching first word,
+    // or a 1-tab group whose domain matches an existing multi-tab group with capacity).
+    const workingEntries = [...mergedByKey.entries()].sort((a, b) => b[1].tabIds.length - a[1].tabIds.length);
+    for (const [smallKey, smallGroup] of workingEntries) {
+        if (smallKey === "other" || !mergedByKey.has(smallKey)) continue;
+        const smallDomain = getDominantDomain(smallGroup.tabIds);
+        const smallWord = getFirstWord(smallGroup.name);
+        if (!smallDomain) continue;
+
+        let prefixMatchKey: string | null = null;
+        let domainFallbackKey: string | null = null;
+        let domainFallbackSize = 0;
+        for (const [bigKey, bigGroup] of mergedByKey.entries()) {
+            if (bigKey === smallKey || bigKey === "other") continue;
+            if (bigGroup.tabIds.length < smallGroup.tabIds.length) continue;
+            if (bigGroup.tabIds.length + smallGroup.tabIds.length > maxGroupSize) continue;
+
+            const bigDomain = getDominantDomain(bigGroup.tabIds);
+            if (bigDomain !== smallDomain) continue;
+
+            const bigWord = getFirstWord(bigGroup.name);
+            const sameTopicPrefix = smallWord.length >= 3 && bigWord === smallWord;
+            if (sameTopicPrefix) {
+                prefixMatchKey = bigKey;
+                break;
+            }
+            if (smallGroup.tabIds.length === 1 && bigGroup.tabIds.length >= 2 && bigGroup.tabIds.length > domainFallbackSize) {
+                domainFallbackKey = bigKey;
+                domainFallbackSize = bigGroup.tabIds.length;
+            }
+        }
+
+        const mergedIntoKey = prefixMatchKey ?? domainFallbackKey;
+        if (mergedIntoKey) {
+            mergedByKey.get(mergedIntoKey)!.tabIds.push(...smallGroup.tabIds);
+            mergedByKey.delete(smallKey);
+        }
+    }
+
+    // Pass B: Merge multiple 1-tab groups that share the exact same domain into one clean domain group.
+    const singletonsByDomain = new Map<string, string[]>();
+    for (const [key, group] of mergedByKey.entries()) {
+        if (key === "other" || group.tabIds.length !== 1) continue;
+        const dk = tabsById.get(group.tabIds[0])?.domainKey;
+        if (!dk || dk === "other") continue;
+        const keys = singletonsByDomain.get(dk) ?? [];
+        keys.push(key);
+        singletonsByDomain.set(dk, keys);
+    }
+    for (const [domainKey, keys] of singletonsByDomain.entries()) {
+        if (keys.length < 2) continue;
+        const combinedIds: number[] = [];
+        for (const k of keys) {
+            const g = mergedByKey.get(k);
+            if (g) {
+                combinedIds.push(...g.tabIds);
+                mergedByKey.delete(k);
+            }
+        }
+        const name = domainToDisplayName(domainKey);
+        const key = findMatchingGroupKey(mergedByKey, normalizeGroupNameKey(name));
+        const existing = mergedByKey.get(key);
+        if (existing) {
+            existing.tabIds.push(...combinedIds);
+        } else {
+            const domainTabs = combinedIds.map((id) => tabsById.get(id)).filter((t): t is PreparedAiTab => Boolean(t));
+            mergedByKey.set(key, {
+                name,
+                color: inferBrandColor(name, domainTabs),
+                tabIds: combinedIds,
+            });
+        }
+    }
+
+    // Pass C: For windows with >= 10 tabs, fold excess isolated 1-tab groups (>= 2 remaining) into "Other"
+    // so users get crisp, scannable groups instead of dozens of 1-tab islands.
+    if (allPreparedTabs.length >= 10) {
+        const remainingSingletonKeys = [...mergedByKey.entries()]
+            .filter(([key, group]) => key !== "other" && group.tabIds.length === 1)
+            .map(([key]) => key);
+
+        if (remainingSingletonKeys.length >= 2) {
+            const foldedIds: number[] = [];
+            for (const key of remainingSingletonKeys) {
+                const g = mergedByKey.get(key);
+                if (g) {
+                    foldedIds.push(...g.tabIds);
+                    mergedByKey.delete(key);
+                }
+            }
+            if (foldedIds.length > 0) {
+                const existingOther = mergedByKey.get("other");
+                if (existingOther) {
+                    existingOther.tabIds.push(...foldedIds);
+                } else {
+                    mergedByKey.set("other", {
+                        name: "Other",
+                        color: "grey",
+                        tabIds: foldedIds,
+                    });
+                }
+            }
+        }
+    }
+
     // Refine brand colors and split oversized groups cleanly.
     const finalGroups: SuggestedTabGroup[] = [];
     for (const group of mergedByKey.values()) {
@@ -854,33 +1035,90 @@ function canonicalizeUselessReason(rawReason: string): string {
     return cleaned.slice(0, 32);
 }
 
+function classifyUselessTabSafety(tab: PreparedAiTab, suggestedReason: string): string | null {
+    const urlLower = (tab.actualUrl || tab.compactUrl || "").toLowerCase();
+    const titleLower = (tab.title || "").toLowerCase();
+    const combined = `${titleLower} ${urlLower}`;
+
+    const isSearchPage =
+        /(?:google|bing|duckduckgo|yahoo|ecosia|kagi|brave|baidu|yandex)\.[a-z.]+\/(?:search|web)\b/.test(urlLower) ||
+        /[?&](?:q|query|search_query)=/.test(urlLower) ||
+        titleLower.endsWith("- google search") ||
+        titleLower.endsWith("- bing") ||
+        titleLower.includes("search results");
+
+    const isErrorPage =
+        /\b(404|500|502|503|504|not found|page not found|error page|access denied|timed out|timeout|failed to load|request could not be satisfied|attention required|unavailable|doesn't exist|broken link)\b/.test(
+            combined
+        ) || titleLower.includes("لم يتم العثور");
+
+    const isTempPage =
+        /\b(password[- ]?reset|reset[- ]?password|forgot[- ]?password|verify|verification|confirm[- ]?email|one[- ]?time|oauth\/callback|unsubscribe|token=expired)\b/.test(
+            combined
+        );
+
+    const isLoginPage =
+        /\/(login|log-in|signin|sign-in|signup|sign-up|auth|sso|oauth)\b/.test(urlLower) ||
+        /\b(sign in|log in|login|create account)\b/.test(titleLower);
+
+    const isBlankPage =
+        urlLower === "" ||
+        urlLower === "about:blank" ||
+        urlLower.startsWith("chrome://newtab") ||
+        titleLower === "new tab" ||
+        titleLower === "untitled";
+
+    // Route accurately even if the small model picked a neighboring category,
+    // and reject false positives on real content pages (Wikipedia, StackOverflow, Docs, etc.).
+    if (isSearchPage) return "Old search results";
+    if (isTempPage) return "Temporary pages";
+    if (isLoginPage) return "Login pages";
+    if (isErrorPage) return "Error pages";
+    if (isBlankPage) return "Other";
+
+    // Preserve explicit custom/non-standard reasons only when not one of the 5 standard buckets.
+    if (!CANONICAL_USELESS_REASONS.includes(suggestedReason as (typeof CANONICAL_USELESS_REASONS)[number])) {
+        return suggestedReason;
+    }
+
+    return null;
+}
+
 /**
  * Merges multi-batch Auto Clean (delete useless tabs) results by canonical reason
- * in Sharp Tabs' standard display order.
+ * in Sharp Tabs' standard display order. When `tabsById` is provided, also applies
+ * a lightweight safety filter to prevent false positives on normal content tabs.
  */
 export function consolidateUselessTabGroups(
     batchGroups: SuggestedUselessGroup[],
-    availableTabIds: Set<number>
+    availableTabIds: Set<number>,
+    tabsById?: Map<number, PreparedAiTab>
 ): SuggestedUselessGroup[] {
     const assignedIds = new Set<number>();
     const byReason = new Map<string, number[]>();
 
     for (const group of batchGroups) {
         if (!group || typeof group !== "object" || !Array.isArray(group.tabIds)) continue;
-        const reason = canonicalizeUselessReason(typeof group.reason === "string" ? group.reason : "Other");
+        const baseReason = canonicalizeUselessReason(typeof group.reason === "string" ? group.reason : "Other");
 
-        const validIds: number[] = [];
         for (const rawId of group.tabIds) {
             const id = coerceTabId(rawId);
             if (id === null || !availableTabIds.has(id) || assignedIds.has(id)) continue;
-            assignedIds.add(id);
-            validIds.push(id);
-        }
 
-        if (validIds.length === 0) continue;
-        const existing = byReason.get(reason) ?? [];
-        existing.push(...validIds);
-        byReason.set(reason, existing);
+            let finalReason: string | null = baseReason;
+            if (tabsById) {
+                const tab = tabsById.get(id);
+                if (tab) {
+                    finalReason = classifyUselessTabSafety(tab, baseReason);
+                }
+            }
+            if (!finalReason) continue;
+
+            assignedIds.add(id);
+            const existing = byReason.get(finalReason) ?? [];
+            existing.push(id);
+            byReason.set(finalReason, existing);
+        }
     }
 
     const reasonOrder = new Map<string, number>(CANONICAL_USELESS_REASONS.map((r, idx) => [r, idx]));

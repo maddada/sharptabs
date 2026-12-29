@@ -272,10 +272,65 @@ describe("Programmatic tab batching and consolidation", () => {
         expect(result[result.length - 1].color).toBe("grey");
     });
 
-    it("formats long group names cleanly at word boundaries within 14 chars", () => {
+    it("formats long group names cleanly at word boundaries within 14 chars and strips trailing dashes", () => {
         expect(formatGroupName("  YouTube Coding Tutorials  ")).toBe("YouTube Coding");
+        expect(formatGroupName("Google Docs - Error")).toBe("Google Docs");
+        expect(formatGroupName("YouTube -")).toBe("YouTube");
         expect(formatGroupName("Miscellaneous")).toBe("Other");
         expect(formatGroupName('"React Docs"')).toBe("React Docs");
+    });
+
+    it("merges near-duplicate groups across batches and folds excessive 1-tab islands into Other", () => {
+        const tabs = makeRealisticTabs(15);
+        const prepared = prepareTabsForAi(tabs);
+
+        const rawGroups = [
+            // Near-duplicates on github.com: "SharpTabs" (3) + "SharpTabs PRs" (2)
+            { name: "SharpTabs", color: "grey" as const, tabIds: [1, 2, 3] },
+            { name: "SharpTabs PRs", color: "grey" as const, tabIds: [4, 5] },
+            // 1-tab group on github.com (tab 6) + multi-tab React on github.com (7,8,9)
+            { name: "React", color: "cyan" as const, tabIds: [7, 8, 9] },
+            { name: "React RFC", color: "blue" as const, tabIds: [6] },
+            // Two separate 1-tab groups on youtube.com (10, 11) -> should merge into YouTube (2)!
+            { name: "Lo-fi", color: "red" as const, tabIds: [10] },
+            { name: "Piano", color: "red" as const, tabIds: [11] },
+            // Multi-tab YouTube (12, 13, 14, 15) -> absorbs singletons into YouTube!
+            { name: "YouTube -", color: "red" as const, tabIds: [12, 13, 14, 15] },
+        ];
+
+        const result = consolidateAutoOrganizeGroups(rawGroups, prepared, { maxGroupSize: 7 });
+        expect(result.find((g) => g.name === "SharpTabs")?.tabIds.sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
+        expect(result.find((g) => g.name === "React")?.tabIds.sort((a, b) => a - b)).toEqual([6, 7, 8, 9]);
+        expect(result.find((g) => g.name === "YouTube")?.tabIds.sort((a, b) => a - b)).toEqual([10, 11, 12, 13, 14, 15]);
+        expect(result).toHaveLength(3);
+    });
+
+    it("guards Auto Clean against false positives on normal pages and routes search pages accurately", () => {
+        const tabs = prepareTabsForAi([
+            { id: 1, title: "JSON - Wikipedia", url: "https://en.wikipedia.org/wiki/JSON" },
+            { id: 2, title: "StackOverflow: Vite HMR", url: "https://stackoverflow.com/questions/123" },
+            { id: 3, title: "vitest mock - Google Search", url: "https://www.google.com/search?q=vitest+mock" },
+            { id: 4, title: "404 Not Found", url: "https://old.example.com/missing" },
+            { id: 5, title: "Sign in", url: "https://portal.example.com/login" },
+        ]);
+        const tabsById = new Map(tabs.map((t) => [t.id, t]));
+
+        const cleaned = consolidateUselessTabGroups(
+            [
+                // Model misclassified Google Search as Error pages and flagged Wikipedia + StackOverflow
+                { reason: "Error pages", tabIds: [3, 4] },
+                { reason: "Old search results", tabIds: [1, 2] },
+                { reason: "Login pages", tabIds: [5] },
+            ],
+            new Set([1, 2, 3, 4, 5]),
+            tabsById
+        );
+
+        expect(cleaned).toEqual([
+            { reason: "Error pages", tabIds: [4] },
+            { reason: "Old search results", tabIds: [3] },
+            { reason: "Login pages", tabIds: [5] },
+        ]);
     });
 
     it("consolidates prompt-organize without inventing groups for unmatched tabs", () => {
@@ -431,17 +486,23 @@ describe("Chrome Built-in AI runtime and multi-batch resilience", () => {
         expect(promptFn).toHaveBeenCalledTimes(3);
     });
 
-    it("batches Prompt to Organize and Auto Clean across 30 tabs cleanly", async () => {
-        const tabs = makeRealisticTabs(30);
+    it("batches Prompt to Organize and Auto Clean across 45 tabs cleanly", async () => {
+        const tabs = makeRealisticTabs(45);
         const makeSession = () => ({
             prompt: vi.fn().mockImplementation(async (promptText: string) => {
                 const lines = promptText.split("\n").filter((l) => /^\d+\s+\|/.test(l));
                 if (promptText.includes("useless")) {
-                    const loginOrDocs = lines
-                        .filter((l) => l.includes("mail.google.com"))
+                    const errorIds = lines
+                        .filter((l) => l.includes("404 Not Found"))
+                        .map((l) => Number(l.split("|")[0].trim()));
+                    const searchIds = lines
+                        .filter((l) => l.includes("google.com/search"))
                         .map((l) => Number(l.split("|")[0].trim()));
                     return JSON.stringify({
-                        groups: loginOrDocs.length > 0 ? [{ reason: "Login pages", tabIds: loginOrDocs }] : [],
+                        groups: [
+                            ...(errorIds.length > 0 ? [{ reason: "Error pages", tabIds: errorIds }] : []),
+                            ...(searchIds.length > 0 ? [{ reason: "Old search results", tabIds: searchIds }] : []),
+                        ],
                     });
                 }
                 const ytIds = lines
@@ -466,7 +527,10 @@ describe("Chrome Built-in AI runtime and multi-batch resilience", () => {
         expect(promptGroups[0].tabIds.sort((a, b) => a - b)).toEqual([10, 11, 12, 13, 14, 15, 16, 17]);
 
         const uselessGroups = await deleteUselessTabsWithChromeAi(tabs);
-        expect(uselessGroups).toEqual([{ reason: "Login pages", tabIds: [23, 24, 25, 26] }]);
+        expect(uselessGroups).toEqual([
+            { reason: "Error pages", tabIds: [45] },
+            { reason: "Old search results", tabIds: [44] },
+        ]);
     });
 
     it("names a group via Chrome AI and destroys the session", async () => {
@@ -596,7 +660,10 @@ describe("Chrome Built-in AI UI and handler integration", () => {
     });
 
     it("runs handleAutoOrganize and handleDeleteUselessTabs end-to-end with Chrome AI and no key", async () => {
-        const tabs = makeRealisticTabs(6).map((t, index) => ({
+        const tabs = [
+            ...makeRealisticTabs(5),
+            { id: 6, title: "404 Not Found", url: "https://broken.example.com/missing" },
+        ].map((t, index) => ({
             ...t,
             index,
             pinned: false,
@@ -613,7 +680,7 @@ describe("Chrome Built-in AI UI and handler integration", () => {
                 return JSON.stringify({
                     groups: [
                         { name: "SharpTabs", color: "blue", tabIds: [1, 2, 3, 4, 5] },
-                        { name: "React", color: "cyan", tabIds: [6] },
+                        { name: "Errors", color: "red", tabIds: [6] },
                     ],
                 });
             }),
