@@ -38,7 +38,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build extension and verify Convex configuration
+      - name: Build extension
         env:
           VITE_CONVEX_URL: ${{ secrets.VITE_CONVEX_URL }}
           VITE_EXTENSION_KEY: ${{ secrets.VITE_EXTENSION_KEY }}
@@ -63,15 +63,8 @@ jobs:
             echo "::error::VITE_CONVEX_URL must be an HTTPS Convex cloud deployment URL"
             exit 1
           fi
+          export VITE_PUBLIC_CONVEX_URL="${VITE_CONVEX_URL%.convex.cloud}.convex.site"
           pnpm --filter @apps/extension build
-          node <<'NODE'
-          const fs = require('node:fs');
-          const bundle = fs.readFileSync('apps/extension/dist/assets/SettingsProvider.js', 'utf8');
-          if (!bundle.includes(JSON.stringify(process.env.VITE_CONVEX_URL))) {
-            console.error('::error::Built extension is missing the configured Convex URL');
-            process.exit(1);
-          }
-          NODE
 
       - name: Write private key and create CRX
         env:
@@ -85,6 +78,9 @@ jobs:
           npm install -g crx3
           crx3 apps/extension/dist -p /tmp/extension.pem -o apps/extension/dist.crx
           rm /tmp/extension.pem
+
+      - name: Compare packaged settings with Chrome Web Store 3.3.1
+        run: python3 scripts/verify-store-settings.py apps/extension/dist.crx
 
       - name: Upload and publish to Chrome Web Store
         env:
