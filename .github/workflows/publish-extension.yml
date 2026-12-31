@@ -38,26 +38,50 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Create extension .env
+      - name: Build extension and verify Convex configuration
+        env:
+          VITE_CONVEX_URL: ${{ secrets.VITE_CONVEX_URL }}
+          VITE_EXTENSION_KEY: ${{ secrets.VITE_EXTENSION_KEY }}
+          VITE_OAUTH_CLIENT_ID: ${{ secrets.VITE_OAUTH_CLIENT_ID }}
+          VITE_PEXELS_API_KEY: ${{ secrets.VITE_PEXELS_API_KEY }}
+          VITE_APP_FIREBASE_API_KEY: ${{ secrets.VITE_APP_FIREBASE_API_KEY }}
+          VITE_APP_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_APP_FIREBASE_AUTH_DOMAIN }}
+          VITE_APP_FIREBASE_PROJECT_ID: ${{ secrets.VITE_APP_FIREBASE_PROJECT_ID }}
+          VITE_APP_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_APP_FIREBASE_STORAGE_BUCKET }}
+          VITE_APP_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_APP_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_APP_FIREBASE_APP_ID: ${{ secrets.VITE_APP_FIREBASE_APP_ID }}
         run: |
-          printf '%s\n' \
-            "VITE_EXTENSION_KEY=${{ secrets.VITE_EXTENSION_KEY }}" \
-            "VITE_OAUTH_CLIENT_ID=${{ secrets.VITE_OAUTH_CLIENT_ID }}" \
-            "VITE_PEXELS_API_KEY=${{ secrets.VITE_PEXELS_API_KEY }}" \
-            "VITE_APP_FIREBASE_API_KEY=${{ secrets.VITE_APP_FIREBASE_API_KEY }}" \
-            "VITE_APP_FIREBASE_AUTH_DOMAIN=${{ secrets.VITE_APP_FIREBASE_AUTH_DOMAIN }}" \
-            "VITE_APP_FIREBASE_PROJECT_ID=${{ secrets.VITE_APP_FIREBASE_PROJECT_ID }}" \
-            "VITE_APP_FIREBASE_STORAGE_BUCKET=${{ secrets.VITE_APP_FIREBASE_STORAGE_BUCKET }}" \
-            "VITE_APP_FIREBASE_MESSAGING_SENDER_ID=${{ secrets.VITE_APP_FIREBASE_MESSAGING_SENDER_ID }}" \
-            "VITE_APP_FIREBASE_APP_ID=${{ secrets.VITE_APP_FIREBASE_APP_ID }}" \
-            > apps/extension/.env
-
-      - name: Build extension
-        run: pnpm --filter @apps/extension build
+          for name in VITE_CONVEX_URL VITE_EXTENSION_KEY VITE_OAUTH_CLIENT_ID VITE_PEXELS_API_KEY \
+            VITE_APP_FIREBASE_API_KEY VITE_APP_FIREBASE_AUTH_DOMAIN VITE_APP_FIREBASE_PROJECT_ID \
+            VITE_APP_FIREBASE_STORAGE_BUCKET VITE_APP_FIREBASE_MESSAGING_SENDER_ID VITE_APP_FIREBASE_APP_ID; do
+            if [[ ! "${!name}" =~ [^[:space:]] ]]; then
+              echo "::error::Missing required setting: $name"
+              exit 1
+            fi
+          done
+          if [[ ! "$VITE_CONVEX_URL" =~ ^https://[a-z0-9-]+\.convex\.cloud$ ]]; then
+            echo "::error::VITE_CONVEX_URL must be an HTTPS Convex cloud deployment URL"
+            exit 1
+          fi
+          pnpm --filter @apps/extension build
+          node <<'NODE'
+          const fs = require('node:fs');
+          const bundle = fs.readFileSync('apps/extension/dist/assets/SettingsProvider.js', 'utf8');
+          if (!bundle.includes(JSON.stringify(process.env.VITE_CONVEX_URL))) {
+            console.error('::error::Built extension is missing the configured Convex URL');
+            process.exit(1);
+          }
+          NODE
 
       - name: Write private key and create CRX
+        env:
+          CHROME_PRIVATE_KEY: ${{ secrets.CHROME_PRIVATE_KEY }}
         run: |
-          echo "${{ secrets.CHROME_PRIVATE_KEY }}" | base64 -d > /tmp/extension.pem
+          if [[ ! "$CHROME_PRIVATE_KEY" =~ [^[:space:]] ]]; then
+            echo "::error::Missing required setting: CHROME_PRIVATE_KEY"
+            exit 1
+          fi
+          printf '%s' "$CHROME_PRIVATE_KEY" | base64 -d > /tmp/extension.pem
           npm install -g crx3
           crx3 apps/extension/dist -p /tmp/extension.pem -o apps/extension/dist.crx
           rm /tmp/extension.pem
@@ -71,6 +95,13 @@ jobs:
         run: |
           node --input-type=module -e "
             import chromeWebstoreUpload from 'chrome-webstore-upload';
+
+            for (const name of ['CHROME_EXTENSION_ID', 'CHROME_CLIENT_ID', 'CHROME_CLIENT_SECRET', 'CHROME_REFRESH_TOKEN']) {
+              if (!process.env[name]?.trim()) {
+                console.error('::error::Missing required setting: ' + name);
+                process.exit(1);
+              }
+            }
 
             const store = chromeWebstoreUpload({
               extensionId: process.env.CHROME_EXTENSION_ID,
